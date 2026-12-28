@@ -4,6 +4,2835 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dino &amp; Dragon Bubble Blast v1.1</title>
+<style>
+:root { color-scheme:dark; font-family: system-ui,Segoe UI,sans-serif; }
+* {box-sizing:border-box}
+body {margin:0;padding:24px; min-height:100vh; display:grid;place-items:center;color:#f4fdf4;background:
+radial-gradient(ellipse at 20% 5%,#6eaa72 0%,transparent 42%),
+radial-gradient(ellipse at 95% 80%,#29634e 0%,transparent 45%),
+linear-gradient(135deg,#122b40,#163a39 60%,#111f32); overflow:hidden;}
+.launch-panel {position:relative;width:min(100%,540px);padding:44px 38px;text-align:center;background:rgba(14,34,43,.88);border:1px solid #6fa98c66;border-radius:26px;box-shadow:0 24px 90px #05101790;}
+h1 {font-size:clamp(34px,7vw,58px);letter-spacing:-.055em;margin:0;line-height:1.02;color:#d4ef85;text-shadow:0 3px 0 #3f6246;}
+h2 {color:#f2c36a;font-size:clamp(20px,4vw,32px);letter-spacing:.16em;margin:9px 0 0;}
+p {color:#bfd1cb;margin:16px 0;font-size:14px;}
+button {font:700 16px/1.2 system-ui,sans-serif;background:#d1ea86;color:#203b2e;border:1px solid #d8f4a3;border-radius:13px; padding:17px 19px; cursor:pointer;box-shadow:0 4px 0 #426d48;}
+button:hover {filter:brightness(1.08)}
+.launch-panel button { display:block;width:100%;margin:12px 0!important; }
+.launch-panel button:first-of-type { background:#6a65c6;color:white;border-color:#b7aef3;box-shadow:0 4px 0 #554694; }
+.quality-controls {display:grid;gap:6px;text-align:left;margin:14px 0 12px;}
+.level-hint {font-size:12px;line-height:1.35;color:#c8dfc9;margin:2px 0 0;min-height:30px;}
+.encourage-control {display:flex;gap:8px;align-items:center;justify-content:flex-start;margin:12px 0;font-size:13px;cursor:pointer;}
+.encourage-control input {width:18px;height:18px;accent-color:#b7df83;}
+body {overflow:auto;}
+@media(max-height:640px){.launch-panel{padding-top:12px!important;padding-bottom:12px!important;}.encourage-control{margin:6px 0;}}
+.launch-panel {padding:32px 32px;}
+@media(max-height:680px){.launch-panel{padding:18px 24px;} h1{font-size:38px;} h2{font-size:21px;} .launch-panel button{padding:12px 16px;} .quality-controls{margin:9px 0;} .launch-panel p{margin:7px 0;}}
+label {font-size:12px;color:#c8dfc9;font-weight:700;letter-spacing:.04em}
+select {width:100%;font:600 15px system-ui,sans-serif;background:#253d44;color:#f2f9f5;border:1px solid #5c817d;border-radius:10px;padding:12px;}
+canvas {display:block}
+@media(max-width:500px){body{padding:12px}.launch-panel{padding:28px 18px}}
+</style>
+</head>
+<body>
+<h1>Kitty & Dino</h1>
+<h2>BUBBLE BLAST</h2>
+<p>Mixed Reality Playground v0.3</p>
+<button id="start">START PLAYING</button>
+<p id="status">Ready for bubble adventures!</p>
+
+<script type="module">
+import * as THREE from
+'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js';
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(
+  70, innerWidth / innerHeight, 0.01, 100
+);
+
+const renderer = new THREE.WebGLRenderer({
+  alpha: true,
+  antialias: true
+});
+
+renderer.setSize(innerWidth, innerHeight);
+renderer.setClearColor(0x000000, 0);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local');
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(
+  0xffffff, 0x999999, 2.5
+));
+
+const light = new THREE.DirectionalLight(
+  0xffffff, 2
+);
+light.position.set(2, 4, 1);
+scene.add(light);
+
+const characters = [];
+const bubbles = [];
+const player = new THREE.Vector3();
+const forward = new THREE.Vector3();
+const clock = new THREE.Clock();
+
+let score = 0;
+let playing = false;
+let audio;
+let spawnPending = false;
+
+// Selectable levels, shared by both Laptop and Quest modes.
+const LEVELS = [
+  {name:'Level 1 — Hatchling', short:'HATCHLING', creatures:3, volley:1, speed:.85, interval:[5000,7000], cap:2, dinoFire:false,
+   description:'3 creatures · slow single fireballs · dragons only'},
+  {name:'Level 2 — Explorer', short:'EXPLORER', creatures:3, volley:2, speed:1.20, interval:[4000,5200], cap:3, dinoFire:false,
+   description:'3 creatures · two dragons can attack · faster fireballs'},
+  {name:'Level 3 — Firestorm', short:'FIRESTORM', creatures:4, volley:2, speed:1.55, interval:[2800,3700], cap:4, dinoFire:true,
+   description:'4 creatures · dinosaurs breathe fire too · rapid attacks'},
+  {name:'Level 4 — Inferno', short:'INFERNO', creatures:5, volley:3, speed:2.05, interval:[2100,2800], cap:6, dinoFire:true,
+   description:'5 creatures · up to three attackers at once · fastest fireballs'}
+];
+let levelIndex = 0;
+let activeLevel = LEVELS[levelIndex];
+
+// v1.1: stable play area, grounded dinosaur walk cycles, animated flying dragons.
+let terrainHeight = (x,z)=>0;
+let stageFloor = 0;
+function walkFloor(x,z){
+  return renderer.xr.isPresenting?stageFloor:terrainHeight(x,z);
+}
+function setCreatureHome(g){
+  const u=g.userData;
+  const dx=g.position.x-player.x,dz=g.position.z-player.z;
+  u.homeAngle=Math.atan2(dx,-dz);
+  u.homeRadius=THREE.MathUtils.clamp(Math.hypot(dx,dz),2.85,4);
+  u.flightY=g.position.y;
+  u.walkPhase=u.phase||0;
+  u.motionSpeed=0;
+  u.hopStart=-10000;
+  u.nextHop=performance.now()+2200+Math.random()*5000;
+  if(u.kind==='dino')g.position.y=walkFloor(g.position.x,g.position.z)+.193;
+}
+function angleDelta(a,b){return Math.atan2(Math.sin(b-a),Math.cos(b-a));}
+function updateCreatureMotion(g,dt,time,now){
+  const u=g.userData, dragon=u.kind==='dragon', phase=u.phase||0;
+  if(u.homeAngle===undefined)setCreatureHome(g);
+  const tagged=Number.isFinite(u.taggedAt);
+  const attacking=!tagged && (u.fireUntil||0)>now;
+  if(tagged){
+    const f=THREE.MathUtils.clamp((now-u.taggedAt)/520,0,1);
+    const bounce=.13*Math.sin(f*Math.PI);
+    g.position.y=u.hitY+bounce;
+    g.scale.set(.70*(1+.08*Math.sin(f*Math.PI)),.70*(1-.07*Math.sin(f*Math.PI)),.70);
+    g.rotation.z=.12*Math.sin(f*12);
+    u.motionSpeed=0;
+    return;
+  }
+  const angle=u.homeAngle+Math.sin(time*(dragon?.67:.46)+phase)*(dragon?.32:.20);
+  const radius=u.homeRadius+Math.sin(time*(dragon?.51:.34)+phase*.8)*(dragon?.28:.15);
+  const tx=player.x+Math.sin(angle)*radius,tz=player.z-Math.cos(angle)*radius;
+  let dx=tx-g.position.x,dz=tz-g.position.z;
+  const d=Math.hypot(dx,dz);
+  const speed=Math.min(d*1.9,dragon?.82:.46)*(attacking?.23:1);
+  if(d>.0001){
+    g.position.x+=dx/d*speed*dt;
+    g.position.z+=dz/d*speed*dt;
+  }
+  u.motionSpeed=speed;
+  u.walkPhase+=dt*(2.0+speed*15);
+  const face=Math.atan2(player.x-g.position.x,player.z-g.position.z);
+  const travel=d>.01?Math.atan2(dx,dz):face;
+  // Turn visibly while retaining a useful view of each character's face.
+  const yaw=attacking?face:face+THREE.MathUtils.clamp(angleDelta(face,travel),dragon?-.92:-.60,dragon?.92:.60);
+  g.rotation.y+=angleDelta(g.rotation.y,yaw)*Math.min(1,dt*(attacking?10:4.5));
+  if(dragon){
+    const glide=.23*Math.sin(time*.95+phase)+.09*Math.sin(time*2.4+phase);
+    g.position.y=player.y-.23+glide;
+    g.rotation.z=THREE.MathUtils.clamp(-angleDelta(face,travel)*.16,-.22,.22)*Math.min(1,speed/.4);
+    g.rotation.x=attacking?0:.09*Math.cos(time*.95+phase);
+  }else{
+    // Playful hops, with small defensive jumps on the harder levels.
+    if(!attacking && now>=u.nextHop){
+      const incoming=levelIndex>=2&&bubbles.some(b=>b.position.distanceTo(g.position)<.9 && b.userData.velocity.dot(g.position.clone().sub(b.position))>0);
+      if(incoming||Math.random()<.38){u.hopStart=now;u.nextHop=now+4500+Math.random()*5000;}
+      else u.nextHop=now+700;
+    }
+    const hop=(now-u.hopStart)/650;
+    const lifted=hop>=0&&hop<1?Math.sin(hop*Math.PI)*.18:0;
+    const step=Math.abs(Math.sin(u.walkPhase))*.022*Math.min(1,speed/.25);
+    g.position.y=walkFloor(g.position.x,g.position.z)+.193+step+lifted;
+    g.rotation.x=.025*Math.sin(u.walkPhase*2)*Math.min(1,speed/.25);
+    g.rotation.z=.035*Math.sin(u.walkPhase)*Math.min(1,speed/.25);
+    u.hopping=lifted>0;
+  }
+}
+
+const colors = {
+  white: 0xffffff,
+  pink: 0xff69b4,
+  black: 0x222222,
+  yellow: 0xffdd44,
+  green: 0x66cc66,
+  purple: 0xbb77ff
+};
+
+function shape(group, geometry, color, x, y, z) {
+  const mesh = new THREE.Mesh(
+    geometry,
+    new THREE.MeshStandardMaterial({ color })
+  );
+  mesh.position.set(x, y, z);
+  group.add(mesh);
+  return mesh;
+}
+
+function ball(group, radius, color, x, y, z) {
+  return shape(
+    group,
+    new THREE.SphereGeometry(radius, 16, 12),
+    color, x, y, z
+  );
+}
+
+function createKitty() {
+  const g = new THREE.Group();
+
+  const head = ball(g, .25, colors.white, 0, .4, 0);
+  head.scale.set(1.2, .85, 1);
+
+  ball(g, .18, colors.pink, 0, .05, 0);
+
+  for (const s of [-1, 1]) {
+    shape(g, new THREE.ConeGeometry(.1,.2,8),
+      colors.white, s*.18,.63,0);
+
+    ball(g,.035,colors.black,s*.1,.43,.225);
+    ball(g,.075,colors.white,s*.21,.08,0);
+    ball(g,.09,colors.white,s*.1,-.15,0);
+
+    for(let i=0;i<3;i++){
+      const whisker = shape(
+        g,new THREE.BoxGeometry(.12,.009,.01),
+        colors.black,s*.25,.36+i*.045,.19
+      );
+      whisker.rotation.z = s*(i-1)*.2;
+    }
+  }
+
+  const nose = ball(g,.04,colors.yellow,0,.36,.24);
+  nose.scale.y = .65;
+
+  ball(g,.09,colors.pink,.16,.59,.17);
+  ball(g,.09,colors.pink,.29,.59,.17);
+  ball(g,.055,0xff3388,.225,.59,.21);
+
+  return g;
+}
+
+function createDino() {
+  const g = new THREE.Group();
+
+  const body = ball(g,.23,colors.green,0,.05,0);
+  body.scale.set(.9,1.2,1.2);
+
+  const head = ball(g,.22,colors.green,0,.4,.08);
+  head.scale.set(1,.9,1.2);
+
+  const snout = ball(g,.15,colors.green,0,.32,.26);
+  snout.scale.set(1,.7,1);
+
+  const belly = ball(g,.16,0xd5ff99,0,.03,.14);
+  belly.scale.set(.8,1.3,.6);
+
+  for(const s of [-1,1]){
+    ball(g,.07,colors.white,s*.15,.45,.23);
+    ball(g,.035,colors.black,s*.15,.45,.29);
+    ball(g,.08,colors.green,s*.2,.12,.1);
+    ball(g,.11,colors.green,s*.13,-.2,.08);
+  }
+
+  const tail = shape(g,
+    new THREE.ConeGeometry(.12,.45,12),
+    colors.green,0,0,-.3
+  );
+  tail.rotation.x = -Math.PI/2;
+
+  for(let i=0;i<4;i++){
+    shape(g,new THREE.ConeGeometry(.07,.13,5),
+      colors.purple,0,.29-i*.035,-.08-i*.09);
+  }
+
+  return g;
+}
+
+function spawnCharacter() {
+  const g = Math.random() < .5
+    ? createKitty() : createDino();
+
+  const angle = (Math.random()-.5)*1.7;
+
+  const direction = forward.clone()
+    .applyAxisAngle(
+      new THREE.Vector3(0,1,0),angle
+    );
+
+  g.position.copy(player)
+    .addScaledVector(direction,1.8+Math.random()*.6);
+
+  g.position.y = player.y-.55;
+  g.userData.baseY = g.position.y;
+  g.userData.phase = Math.random()*6;
+
+  scene.add(g);
+  characters.push(g);
+}
+
+const hudCanvas = document.createElement('canvas');
+hudCanvas.width = 512;
+hudCanvas.height = 128;
+
+const ctx = hudCanvas.getContext('2d');
+const hudTexture = new THREE.CanvasTexture(hudCanvas);
+
+const hud = new THREE.Mesh(
+  new THREE.PlaneGeometry(.7,.175),
+  new THREE.MeshBasicMaterial({
+    map: hudTexture,
+    transparent:true,
+    depthTest:false
+  })
+);
+
+hud.position.set(0,-.35,-1.2);
+hud.renderOrder = 100;
+camera.add(hud);
+scene.add(camera);
+
+function updateHUD(){
+  ctx.clearRect(0,0,512,128);
+  ctx.fillStyle = '#ff69b4';
+  ctx.fillRect(0,0,512,128);
+  ctx.fillStyle = 'white';
+  ctx.font = 'bold 44px Arial';
+  ctx.textAlign = 'center';
+  ctx.fillText('BUBBLES: '+score,256,78);
+  hudTexture.needsUpdate = true;
+}
+
+function popSound(){
+  if(!audio) return;
+
+  const o = audio.createOscillator();
+  const gain = audio.createGain();
+  const t = audio.currentTime;
+
+  o.type = 'sine';
+  o.frequency.setValueAtTime(850,t);
+  o.frequency.exponentialRampToValueAtTime(200,t+.12);
+  gain.gain.setValueAtTime(.08,t);
+  gain.gain.exponentialRampToValueAtTime(.001,t+.15);
+
+  o.connect(gain);
+  gain.connect(audio.destination);
+  o.start();
+  o.stop(t+.15);
+}
+
+function shoot(event){
+  if(!playing) return;
+
+  const controller = event.target;
+  controller.updateWorldMatrix(true,false);
+
+  const bubble = new THREE.Mesh(
+    new THREE.SphereGeometry(.075,16,12),
+    new THREE.MeshPhysicalMaterial({
+      color:0x88ddff,
+      transparent:true,
+      opacity:.65,
+      roughness:.12,
+      clearcoat:1,
+      depthWrite:false
+    })
+  );
+
+  bubble.position.setFromMatrixPosition(
+    controller.matrixWorld
+  );
+
+  const direction = new THREE.Vector3(0,0,-1)
+    .transformDirection(controller.matrixWorld);
+
+  bubble.position.addScaledVector(direction,.25);
+  bubble.userData.velocity = direction.multiplyScalar(3);
+  bubble.userData.life = 2;
+  bubble.userData.previous = bubble.position.clone();
+
+  scene.add(bubble);
+  bubbles.push(bubble);
+}
+
+for(let i=0;i<2;i++){
+  const controller = renderer.xr.getController(i);
+
+  shape(controller,
+    new THREE.BoxGeometry(.1,.1,.2),
+    colors.pink,0,0,-.1);
+
+  const nozzle = shape(controller,
+    new THREE.CylinderGeometry(.055,.055,.1,16),
+    0x66ddff,0,0,-.23);
+
+  nozzle.rotation.x = Math.PI/2;
+
+  controller.addEventListener('select',shoot);
+  scene.add(controller);
+}
+
+function removeObject(object){
+  scene.remove(object);
+  object.traverse(child=>{
+    if(child.geometry) child.geometry.dispose();
+    if(child.material) { if(child.material.map && object.userData.kind && ['GATLING','MEGA'].includes(object.userData.kind)) child.material.map.dispose(); child.material.dispose(); }
+  });
+}
+
+document.getElementById('start').onclick =
+async function(){
+  try{
+    audio = audio || new AudioContext();
+    audio.resume();
+
+    const session = await navigator.xr.requestSession(
+      'immersive-ar'
+    );
+
+    await renderer.xr.setSession(session);
+
+    characters.forEach(removeObject);
+    bubbles.forEach(removeObject);
+    characters.length = 0;
+    bubbles.length = 0;
+
+    score = 0;
+    playing = true;
+    spawnPending = true;
+    updateHUD();
+
+    session.addEventListener('end',()=>{
+      playing = false;
+    });
+
+    document.getElementById('status').textContent =
+      'Bubble playground activated!';
+
+  }catch(error){
+    document.getElementById('status').textContent =
+      'Error: '+error.message;
+  }
+};
+
+renderer.setAnimationLoop(()=>{
+  const dt = Math.min(clock.getDelta(),.05);
+  const time = performance.now()/1000;
+
+  if(playing){
+    const xrCamera = renderer.xr.getCamera();
+
+    xrCamera.getWorldPosition(player);
+    xrCamera.getWorldDirection(forward);
+    forward.y = 0;
+    if(forward.lengthSq()<.001) forward.set(0,0,-1);
+    forward.normalize();
+
+    if(spawnPending){
+      // Local XR space has no guaranteed floor; keep a fixed, conservative estimate.
+      stageFloor=renderer.xr.isPresenting?player.y-1.55:0;
+      for(let i=0;i<activeLevel.creatures;i++) spawnCharacter();
+      spawnPending = false;
+    }
+
+    const now=performance.now();
+    for(let i=characters.length-1;i>=0;i--){
+      const g=characters[i];
+      if(Number.isFinite(g.userData.taggedAt)&&now-g.userData.taggedAt>=520){
+        removeObject(g);
+        characters.splice(i,1);
+        spawnCharacter();
+      }
+    }
+    for(const g of characters)updateCreatureMotion(g,dt,time,now);
+
+    for(let i=bubbles.length-1;i>=0;i--){
+      const b = bubbles[i];
+
+      if(!b.userData.previous) b.userData.previous=new THREE.Vector3();
+      b.userData.previous.copy(b.position);
+      b.position.addScaledVector(
+        b.userData.velocity,dt
+      );
+
+      b.userData.life -= dt;
+
+      let hit = false;
+
+      for(let j=characters.length-1;j>=0;j--){
+        const g = characters[j];
+        if(Number.isFinite(g.userData.taggedAt))continue;
+
+        const center = g.position.clone();
+        center.y += .2;
+
+        if(b.position.distanceTo(center)<.45){
+          popSound();
+          score += 100;
+          updateHUD();
+
+          // Show a visible surprised expression before the creature pops.
+          g.userData.taggedAt=now;
+          g.userData.hitY=g.position.y;
+          g.userData.fireUntil=0;
+
+          hit = true;
+          break;
+        }
+      }
+
+      if(hit || b.userData.life<=0){
+        removeObject(b);
+        bubbles.splice(i,1);
+      }
+    }
+  }
+
+  renderer.render(scene,camera);
+});
+
+updateHUD();
+
+  
+// BUBBLE BLAST v0.4 UPGRADE
+
+const pickups = [];
+const blasters = [];
+let activePower = null;
+let powerUntil = 0;
+let nextPickup = 0;
+let lastHUD = 0;
+
+document.title = 'Kitty & Dino Bubble Blast v0.4';
+document.querySelector('h2').textContent =
+  'BUBBLE BLAST - POWER UP!';
+document.querySelector('h2 + p').textContent =
+  'Mixed Reality Playground v0.4';
+
+function tone(from, to, duration, type, volume, delay=0) {
+  if (!audio || audio.state !== 'running') return;
+
+  const t = audio.currentTime + delay;
+  const o = audio.createOscillator();
+  const gain = audio.createGain();
+
+  o.type = type;
+  o.frequency.setValueAtTime(from, t);
+  o.frequency.exponentialRampToValueAtTime(
+    to, t + duration
+  );
+
+  gain.gain.setValueAtTime(.001, t);
+  gain.gain.linearRampToValueAtTime(volume, t+.025);
+  gain.gain.exponentialRampToValueAtTime(
+    .001, t+duration
+  );
+
+  o.connect(gain);
+  gain.connect(audio.destination);
+  o.start(t);
+  o.stop(t+duration);
+}
+
+function meowSound() {
+  tone(550, 1050, .16, 'triangle', .08);
+  tone(1050, 350, .3, 'triangle', .07, .16);
+}
+
+function roarSound() {
+  tone(150, 45, .55, 'sawtooth', .06);
+  tone(95, 35, .48, 'triangle', .08, .04);
+}
+
+function bubbleSound() {
+  tone(350, 950, .09, 'sine', .035);
+}
+
+function victorySound() {
+  [523,659,784,1047].forEach((note,i)=>{
+    tone(note,note,.18,'sine',.06,i*.13);
+  });
+}
+
+// Identify each character type.
+
+const oldKitty = createKitty;
+createKitty = function() {
+  const g = oldKitty();
+  g.userData.kind = 'cat';
+  return g;
+};
+
+const oldDino = createDino;
+createDino = function() {
+  const g = oldDino();
+  g.userData.kind = 'dino';
+  return g;
+};
+
+// Play character sounds when hit.
+
+const oldRemove = removeObject;
+removeObject = function(object) {
+  if (playing && characters.includes(object)) {
+    if (object.userData.kind === 'cat') {
+      meowSound();
+    } else {
+      roarSound();
+    }
+
+    if (score > 0 && score % 1000 === 0) {
+      victorySound();
+    }
+  }
+
+  oldRemove(object);
+};
+
+// Create glowing floating power-ups.
+
+function makePickup(kind, side) {
+  const g = new THREE.Group();
+
+  const color = kind === 'GATLING'
+    ? 0x33ffff : 0xffdd00;
+
+  const core = new THREE.Mesh(
+    new THREE.IcosahedronGeometry(.18,0),
+    new THREE.MeshBasicMaterial({color})
+  );
+
+  g.add(core);
+
+  const ring = new THREE.Mesh(
+    new THREE.TorusGeometry(.25,.025,8,32),
+    new THREE.MeshBasicMaterial({color})
+  );
+
+  g.add(ring);
+
+  const labelCanvas = document.createElement('canvas');
+  labelCanvas.width = 512;
+  labelCanvas.height = 128;
+
+  const c = labelCanvas.getContext('2d');
+  c.fillStyle = '#ffffff';
+  c.font = 'bold 65px Arial';
+  c.textAlign = 'center';
+  c.fillText(kind,256,85);
+
+  const label = new THREE.Mesh(
+    new THREE.PlaneGeometry(.65,.16),
+    new THREE.MeshBasicMaterial({
+      map:new THREE.CanvasTexture(labelCanvas),
+      transparent:true,
+      depthWrite:false
+    })
+  );
+
+  label.position.y = .38;
+  g.add(label);
+
+  const right = new THREE.Vector3(
+    -forward.z,0,forward.x
+  );
+
+  g.position.copy(player);
+  g.position.addScaledVector(forward,1.7);
+  g.position.addScaledVector(right,side*.8);
+  g.position.y += .35;
+
+  g.userData.kind = kind;
+  g.userData.baseY = g.position.y;
+  g.userData.core = core;
+  g.userData.ring = ring;
+
+  scene.add(g);
+  pickups.push(g);
+}
+
+// Upgrade the existing bubble blasters.
+
+const originalShoot = shoot;
+
+function fireBubble(controller) {
+  const count = activePower === 'MEGA' ? 3 : 1;
+
+  for(let i=0;i<count;i++){
+    const before = bubbles.length;
+
+    originalShoot({target:controller});
+
+    if(bubbles.length === before) continue;
+
+    const b = bubbles[bubbles.length-1];
+
+    if(activePower === 'MEGA'){
+      b.scale.setScalar(2.5);
+
+      b.userData.velocity.applyAxisAngle(
+        new THREE.Vector3(0,1,0),
+        (i-1)*.16
+      );
+    }
+  }
+
+  bubbleSound();
+}
+
+for(let i=0;i<2;i++){
+  const controller = renderer.xr.getController(i);
+
+  controller.removeEventListener('select',shoot);
+
+  const state = {
+    controller,
+    held:false,
+    nextShot:0
+  };
+
+  const barrel = new THREE.Group();
+
+  for(let j=0;j<6;j++){
+    const a = j*Math.PI/3;
+
+    shape(
+      barrel,
+      new THREE.CylinderGeometry(.018,.018,.16,8),
+      0x33ffff,
+      Math.cos(a)*.065,
+      Math.sin(a)*.065,
+      0
+    ).rotation.x = Math.PI/2;
+  }
+
+  barrel.position.z = -.32;
+  barrel.visible = false;
+  controller.add(barrel);
+  state.barrel = barrel;
+
+  controller.addEventListener('selectstart',()=>{
+    if(!playing) return;
+
+    state.held = true;
+    fireBubble(controller);
+    state.nextShot = performance.now()+125;
+  });
+
+  controller.addEventListener('selectend',()=>{
+    state.held = false;
+  });
+
+  controller.addEventListener('disconnected',()=>{
+    state.held = false;
+  });
+
+  blasters.push(state);
+}
+
+// Display power-up status and countdown.
+
+const originalHUD = updateHUD;
+
+updateHUD = function(){
+  originalHUD();
+
+  if(activePower){
+    const seconds = Math.max(
+      0,Math.ceil((powerUntil-performance.now())/1000)
+    );
+
+    ctx.fillStyle = '#663399';
+    ctx.fillRect(0,0,512,128);
+
+    ctx.fillStyle = 'white';
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 32px Arial';
+    ctx.fillText('SCORE: '+score,256,48);
+    ctx.fillText(activePower+' - '+seconds+'s',256,95);
+
+    hudTexture.needsUpdate = true;
+  }
+};
+
+// Reset power-ups whenever a new game begins.
+
+const oldStart = document.getElementById('start').onclick;
+
+document.getElementById('start').onclick =
+async function(){
+  pickups.forEach(oldRemove);
+  pickups.length = 0;
+
+  activePower = null;
+  powerUntil = 0;
+  nextPickup = 0;
+
+  blasters.forEach(b=>{
+    b.held = false;
+    b.barrel.visible = false;
+  });
+
+  await oldStart.call(this);
+};
+
+// Add power-up logic to the existing render loop.
+
+const originalRender = renderer.render.bind(renderer);
+
+renderer.render = function(s,c){
+  const now = performance.now();
+
+  if(playing){
+
+    if(activePower && now >= powerUntil){
+      activePower = null;
+      updateHUD();
+    }
+
+    if(pickups.length === 0 && now >= nextPickup){
+      makePickup('GATLING',-1);
+      makePickup('MEGA',1);
+    }
+
+    for(const p of pickups){
+      p.position.y = p.userData.baseY+
+        Math.sin(now*.003)*.08;
+
+      p.lookAt(player);
+      p.userData.core.rotation.y += .025;
+      p.userData.ring.rotation.z += .025;
+    }
+
+    for(const state of blasters){
+      state.barrel.visible =
+        activePower === 'GATLING';
+
+      if(state.held && activePower === 'GATLING'){
+        state.barrel.rotation.z += .22;
+
+        if(now >= state.nextShot){
+          fireBubble(state.controller);
+          state.nextShot = now+125;
+        }
+      }
+    }
+
+    for(let i=bubbles.length-1;i>=0;i--){
+      const b = bubbles[i];
+
+      for(let j=pickups.length-1;j>=0;j--){
+        const p = pickups[j];
+
+        if(b.position.distanceTo(p.position)<.32){
+          activePower = p.userData.kind;
+          powerUntil = now+15000;
+
+          victorySound();
+
+          oldRemove(b);
+          bubbles.splice(i,1);
+
+          pickups.forEach(oldRemove);
+          pickups.length = 0;
+          nextPickup = now+30000;
+
+          updateHUD();
+          break;
+        }
+      }
+    }
+
+    if(now-lastHUD>250){
+      updateHUD();
+      lastHUD = now;
+    }
+  }
+
+  originalRender(s,c);
+};
+
+updateHUD();
+
+  createKitty = function() {
+  return createDino();
+};
+
+document.title = 'Dino & Dragon Bubble Blast';
+document.querySelector('h1').textContent =
+  'Dino & Dragon';
+
+// END OF VERSION 0.4 UPGRADE
+
+// VERSION 0.5 - FLYING DRAGONS
+
+function createDragon() {
+  const g = new THREE.Group();
+
+  const purple = 0x9955ee;
+  const green = 0x55dd99;
+  const gold = 0xffcc44;
+
+  const body = ball(g,.25,purple,0,.1,0);
+  body.scale.set(.9,1.2,1.2);
+
+  const belly = ball(g,.18,green,0,.08,.17);
+  belly.scale.set(.8,1.2,.5);
+
+  const head = ball(g,.24,purple,0,.45,.08);
+  head.scale.set(1.1,.9,1.1);
+
+  const snout = ball(g,.15,purple,0,.36,.27);
+  snout.scale.set(1.2,.7,1);
+
+  const wings = [];
+
+  for(const s of [-1,1]){
+
+    // Eyes
+    ball(g,.075,0xffffff,s*.15,.5,.24);
+    ball(g,.04,0xffdd00,s*.15,.5,.3);
+    ball(g,.02,0x111111,s*.15,.5,.335);
+
+    // Golden horns
+    const horn = shape(
+      g,
+      new THREE.ConeGeometry(.07,.23,8),
+      gold,s*.15,.71,0
+    );
+
+    horn.rotation.z = -s*.25;
+
+    // Nostrils, arms and feet
+    ball(g,.018,0x442266,s*.06,.4,.4);
+    ball(g,.09,purple,s*.23,.15,.1);
+    ball(g,.11,purple,s*.15,-.15,.1);
+
+    // Dragon wings
+    const wing = new THREE.Group();
+    wing.position.set(s*.19,.27,-.08);
+
+    const outline = new THREE.Shape();
+
+    outline.moveTo(0,0);
+    outline.lineTo(s*.25,.45);
+    outline.lineTo(s*.6,.25);
+    outline.lineTo(s*.48,-.1);
+    outline.lineTo(s*.24,.03);
+    outline.lineTo(0,0);
+
+    const mesh = new THREE.Mesh(
+      new THREE.ShapeGeometry(outline),
+      new THREE.MeshStandardMaterial({
+        color:green,
+        side:THREE.DoubleSide
+      })
+    );
+
+    wing.add(mesh);
+    g.add(wing);
+
+    wings.push({wing,side:s});
+  }
+
+  // Moving dragon tail
+  const tail = new THREE.Group();
+  tail.position.set(0,.02,-.18);
+
+  for(let i=0;i<7;i++){
+    ball(
+      tail,.12-i*.014,
+      purple,0,i*.025,-i*.08
+    );
+  }
+
+  g.add(tail);
+
+  // Golden back spikes
+  for(let i=0;i<4;i++){
+    shape(
+      g,
+      new THREE.ConeGeometry(.045,.13,5),
+      gold,0,.3-i*.025,-.15-i*.055
+    );
+  }
+
+  g.userData.kind = 'dragon';
+  g.userData.wings = wings;
+  g.userData.tail = tail;
+
+  return g;
+}
+
+// Alternate dinosaurs and dragons.
+// Cats are no longer spawned.
+
+let creatureCounter = 0;
+
+spawnCharacter = function(){
+
+  const isDragon = creatureCounter++ % 2 === 0;
+
+  const g = isDragon
+    ? createDragon()
+    : createDino();
+
+  const angle = (Math.random()-.5)*1.7;
+
+  const direction = forward.clone()
+    .applyAxisAngle(
+      new THREE.Vector3(0,1,0),angle
+    );
+
+  g.position.copy(player)
+    .addScaledVector(
+      direction,1.8+Math.random()*.6
+    );
+
+  g.position.y = player.y -
+    (isDragon ? .15 : .55);
+
+  g.userData.baseY = g.position.y;
+  g.userData.phase = Math.random()*6;
+
+  scene.add(g);
+  characters.push(g);
+};
+
+// Unique dragon roar
+
+const dragonPreviousRemove = removeObject;
+
+removeObject = function(object){
+
+  if(
+    playing &&
+    characters.includes(object) &&
+    object.userData.kind === 'dragon'
+  ){
+    tone(240,65,.65,'sawtooth',.06);
+    tone(140,40,.6,'triangle',.07,.03);
+    tone(380,120,.3,'triangle',.035,.1);
+
+    if(score>0 && score%1000===0){
+      victorySound();
+    }
+
+    oldRemove(object);
+    return;
+  }
+
+  dragonPreviousRemove(object);
+};
+
+// Animate dragon wings and tails: flap, glide and bank independently.
+const dragonPreviousRender=renderer.render.bind(renderer);
+renderer.render=function(s,c){
+  if(playing){
+    const t=performance.now()/1000;
+    for(const g of characters){
+      if(g.userData.kind!=='dragon')continue;
+      const u=g.userData,phase=u.phase||0;
+      const gliding=(Math.sin(t*.85+phase)>.45);
+      const tagged=Number.isFinite(u.taggedAt);
+      const tempo=tagged?13:gliding?4.7:8.5;
+      const targetSpread=tagged?.9:gliding?.21:.72;
+      const elapsed=Math.min(.05,Math.max(0,t-(u.wingTime??t)));
+      u.wingTime=t;
+      u.flapPhase=(u.flapPhase??phase)+elapsed*tempo;
+      u.flapSpread=THREE.MathUtils.lerp(u.flapSpread??targetSpread,targetSpread,Math.min(1,elapsed*5));
+      for(const w of u.wings){
+        w.wing.rotation.y=w.side*Math.sin(u.flapPhase)*u.flapSpread;
+        w.wing.rotation.z=w.side*(.06+Math.sin(u.flapPhase+.35)*u.flapSpread*.38);
+      }
+      u.tail.rotation.y=Math.sin(t*3.6+phase)*.27;
+      u.tail.rotation.x=.07*Math.sin(t*2+phase);
+    }
+  }
+  dragonPreviousRender(s,c);
+};
+
+// Update game title
+
+document.title = 'Dino & Dragon Bubble Blast v0.5';
+
+document.querySelector('h1').textContent =
+  'Dino & Dragon';
+
+document.querySelector('h2').textContent =
+  'BUBBLE BLAST - DRAGON ADVENTURE';
+
+document.querySelector('h2 + p').textContent =
+  'Mixed Reality Playground v0.5';
+
+// END OF VERSION 0.5 DRAGON UPDATE
+
+// VERSION 0.5.1 - SMALLER CREATURES
+
+const spawnBeforeResize = spawnCharacter;
+
+spawnCharacter = function() {
+  spawnBeforeResize();
+
+  const creature = characters[characters.length - 1];
+
+  if (creature) {
+    creature.scale.setScalar(0.75);
+  }
+};
+
+document.querySelector('h2 + p').textContent =
+  'Mixed Reality Playground v0.5.1';
+
+// END OF SIZE UPDATE
+
+// VERSION 0.5.2 - SMALLER CREATURES
+const spawnBeforeMiniUpdate = spawnCharacter;
+
+spawnCharacter = function() {
+  spawnBeforeMiniUpdate();
+
+  const creature = characters[characters.length - 1];
+
+  if (creature) {
+    creature.scale.setScalar(0.70);
+  }
+};
+
+document.title = 'Dino & Dragon Bubble Blast v0.5.2';
+document.querySelector('h2 + p').textContent =
+  'Mixed Reality Playground v0.5.2';
+
+// END OF SIZE UPDATE
+
+// VERSION 0.6 - QUEST + LAPTOP MODE
+
+{
+  let desktopMode = false;
+  let mouseHeld = false;
+  let nextDesktopShot = 0;
+
+  const questStart =
+    document.getElementById('start');
+
+  const desktopStart =
+    document.createElement('button');
+
+  const status =
+    document.getElementById('status');
+
+  const canvas = renderer.domElement;
+
+  questStart.textContent =
+    '🥽 QUEST MIXED REALITY';
+
+  desktopStart.textContent =
+    '💻 LAPTOP MODE';
+
+  desktopStart.style.margin = '10px';
+
+  questStart.insertAdjacentElement(
+    'afterend', desktopStart
+  );
+
+  document.title =
+    'Dino & Dragon Bubble Blast v0.6';
+
+  document.querySelector('h2 + p').textContent =
+    'Quest + Laptop Edition v0.6';
+
+  // Desktop aiming system
+
+  const mouse = new THREE.Vector2(0, 0);
+  const raycaster = new THREE.Raycaster();
+  const desktopBlaster = new THREE.Object3D();
+
+  const desktopDirection =
+    new THREE.Vector3();
+
+  function updateDesktopAim(event) {
+    const rect = canvas.getBoundingClientRect();
+
+    mouse.x =
+      ((event.clientX - rect.left) /
+      rect.width) * 2 - 1;
+
+    mouse.y =
+      -((event.clientY - rect.top) /
+      rect.height) * 2 + 1;
+  }
+
+  function desktopShoot() {
+    if (!desktopMode || !playing) return;
+
+    camera.updateMatrixWorld(true);
+
+    raycaster.setFromCamera(mouse, camera);
+
+    desktopBlaster.position.copy(
+      raycaster.ray.origin
+    );
+
+    desktopDirection.copy(
+      raycaster.ray.direction
+    );
+
+    desktopBlaster.quaternion.setFromUnitVectors(
+      new THREE.Vector3(0, 0, -1),
+      desktopDirection
+    );
+
+    desktopBlaster.updateMatrixWorld(true);
+
+    fireBubble(desktopBlaster);
+  }
+
+  // Use the regular camera on laptops
+
+  const originalGetCamera =
+    renderer.xr.getCamera.bind(renderer.xr);
+
+  renderer.xr.getCamera = function() {
+    return desktopMode
+      ? camera
+      : originalGetCamera();
+  };
+
+  // Start laptop mode
+
+  desktopStart.onclick = async function() {
+    if (renderer.xr.isPresenting) return;
+
+    try {
+      playing = false;
+      desktopMode = true;
+      mouseHeld = false;
+
+      renderer.xr.enabled = false;
+
+      audio = audio || new AudioContext();
+      await audio.resume();
+
+      characters.forEach(oldRemove);
+      bubbles.forEach(oldRemove);
+      pickups.forEach(oldRemove);
+
+      characters.length = 0;
+      bubbles.length = 0;
+      pickups.length = 0;
+
+      activePower = null;
+      powerUntil = 0;
+      nextPickup = 0;
+
+      score = 0;
+
+      camera.position.set(0, 1.6, 0);
+      camera.rotation.set(0, 0, 0);
+
+      scene.background =
+        new THREE.Color(0x87ceeb);
+
+      for (let i = 0; i < 2; i++) {
+        renderer.xr.getController(i).visible =
+          false;
+      }
+
+      canvas.style.position = 'fixed';
+      canvas.style.inset = '0';
+      canvas.style.zIndex = '10';
+      canvas.style.cursor = 'crosshair';
+      canvas.style.touchAction = 'none';
+
+      renderer.setSize(
+        innerWidth, innerHeight
+      );
+
+      camera.aspect =
+        innerWidth / innerHeight;
+
+      camera.updateProjectionMatrix();
+
+      playing = true;
+      spawnPending = true;
+
+      updateHUD();
+
+      status.textContent =
+        'Aim with your mouse and click to shoot!';
+
+      exitDesktop.style.display = 'block';
+
+    } catch (error) {
+      status.textContent =
+        'Desktop error: ' + error.message;
+
+      desktopMode = false;
+      playing = false;
+      renderer.xr.enabled = true;
+    }
+  };
+
+  // Mouse controls
+
+  canvas.addEventListener(
+    'pointermove', updateDesktopAim
+  );
+
+  canvas.addEventListener(
+    'pointerdown', function(event) {
+      if (!desktopMode || !playing) return;
+      if (event.button !== 0) return;
+
+      event.preventDefault();
+
+      updateDesktopAim(event);
+
+      mouseHeld = true;
+      desktopShoot();
+
+      nextDesktopShot =
+        performance.now() + 125;
+    }
+  );
+
+  window.addEventListener(
+    'pointerup', function() {
+      mouseHeld = false;
+    }
+  );
+
+  window.addEventListener(
+    'pointercancel', function() {
+      mouseHeld = false;
+    }
+  );
+
+  window.addEventListener(
+    'blur', function() {
+      mouseHeld = false;
+    }
+  );
+
+  // Desktop Gatling support
+
+  const renderBeforeDesktop =
+    renderer.render.bind(renderer);
+
+  renderer.render = function(s, c) {
+    if (
+      desktopMode &&
+      playing &&
+      mouseHeld &&
+      activePower === 'GATLING'
+    ) {
+      const now = performance.now();
+
+      if (now >= nextDesktopShot) {
+        desktopShoot();
+        nextDesktopShot = now + 125;
+      }
+    }
+
+    renderBeforeDesktop(s, c);
+  };
+
+  // Exit laptop mode
+
+  const exitDesktop =
+    document.createElement('button');
+
+  exitDesktop.textContent = 'EXIT GAME';
+
+  Object.assign(exitDesktop.style, {
+    position: 'fixed',
+    top: '12px',
+    right: '12px',
+    zIndex: '20',
+    fontSize: '14px',
+    padding: '10px',
+    display: 'none'
+  });
+
+  document.body.appendChild(exitDesktop);
+
+  exitDesktop.onclick = function() {
+    location.reload();
+  };
+
+  window.addEventListener(
+    'keydown', function(event) {
+      if (
+        desktopMode &&
+        event.key === 'Escape'
+      ) {
+        location.reload();
+      }
+    }
+  );
+
+  // Preserve existing Quest startup
+
+  const startBeforeDesktop =
+    questStart.onclick;
+
+  questStart.onclick = async function() {
+    if (!navigator.xr) {
+      status.textContent =
+        'Headset unavailable. Choose Laptop Mode.';
+      return;
+    }
+
+    desktopMode = false;
+    mouseHeld = false;
+
+    renderer.xr.enabled = true;
+    scene.background = null;
+
+    for (let i = 0; i < 2; i++) {
+      renderer.xr.getController(i).visible =
+        true;
+    }
+
+    await startBeforeDesktop.call(this);
+  };
+
+  // Handle laptop window resizing
+
+  window.addEventListener(
+    'resize', function() {
+      if (!desktopMode) return;
+
+      camera.aspect =
+        innerWidth / innerHeight;
+
+      camera.updateProjectionMatrix();
+
+      renderer.setSize(
+        innerWidth, innerHeight
+      );
+    }
+  );
+}
+
+// END OF VERSION 0.6 UPGRADE
+
+// VERSION 0.7 - DINOSAUR VALLEY EDITION
+
+{
+  const valley = new THREE.Group();
+  const clouds = [];
+
+  valley.visible = false;
+  scene.add(valley);
+
+  // Rich desktop-only island. Original procedural meshes and textures, no downloads.
+  const skyGeo=new THREE.SphereGeometry(68,32,20);
+  const skyMat=new THREE.ShaderMaterial({
+    side:THREE.BackSide,depthWrite:false,fog:false,
+    uniforms:{top:{value:new THREE.Color(0x3e9bd3)},bottom:{value:new THREE.Color(0xd2f5df)}},
+    vertexShader:'varying vec3 vDir; void main(){vDir=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+    fragmentShader:`uniform vec3 top;uniform vec3 bottom;varying vec3 vDir;
+      void main(){vec3 n=normalize(vDir);float h=pow(max(n.y,0.0),.55);
+      vec3 col=mix(bottom,top,h);float sun=pow(max(dot(n,normalize(vec3(-.43,.44,-.8))),0.0),180.0);
+      col+=vec3(1.0,.68,.27)*sun*.65;gl_FragColor=vec4(col,1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+      }`
+  });
+  const sky=new THREE.Mesh(skyGeo,skyMat);sky.renderOrder=-10;valley.add(sky);
+  let seed=129872;
+  const rand=()=>((seed=Math.imul(seed,1664525)+1013904223|0)>>>0)/4294967296;
+  const lerp=THREE.MathUtils.lerp;
+  const grassMaterial=new THREE.MeshStandardMaterial({vertexColors:true,roughness:1});
+  const terrain=new THREE.PlaneGeometry(90,90,100,100);terrain.rotateX(-Math.PI/2);
+  const pos=terrain.attributes.position, colorArray=[];
+  const low=new THREE.Color(0x39844c), high=new THREE.Color(0x9ed45e), dry=new THREE.Color(0xc3d47d);
+  function ground(x,z){
+    const hills=.16*Math.sin(x*.37)*Math.sin(z*.38)+.075*Math.sin(x*.9+z*.4);
+    return hills + Math.max(0,-z-12)*.012;
+  }
+  terrainHeight=ground;
+  function riverX(z){return -2.1+Math.sin(z*.19)*1.3;}
+  for(let i=0;i<pos.count;i++){
+    const x=pos.getX(i),z=pos.getZ(i)-19;
+    let height=ground(x,z);
+    if(z<-4&&Math.abs(x-riverX(z))<1.25)height-=.22;
+    pos.setXYZ(i,x,height,z);
+    const color=low.clone().lerp(high,.36+.25*Math.sin(x*.55+z*.21)+rand()*.24);
+    if(z<-4&&Math.abs(x-riverX(z))<1.65)color.lerp(dry,.75);
+    colorArray.push(color.r,color.g,color.b);
+  }
+  terrain.setAttribute('color',new THREE.Float32BufferAttribute(colorArray,3));
+  terrain.computeVertexNormals();
+  const earth=new THREE.Mesh(terrain,grassMaterial);earth.receiveShadow=true;valley.add(earth);
+  // River ribbon with animated ripples.
+  const riverPoints=[],riverUV=[],riverIndices=[];
+  for(let i=0;i<=150;i++){
+    const z=-4-i*.28;
+    for(const side of [-1,1]){
+      const x=riverX(z)+side*(.72+.12*Math.sin(z));
+      riverPoints.push(x,ground(x,z)-.08,z);riverUV.push((side+1)/2,-z*.2);
+    }
+    if(i<150){let a=i*2;riverIndices.push(a,a+2,a+1,a+1,a+2,a+3);}
+  }
+  const riverGeo=new THREE.BufferGeometry();
+  riverGeo.setAttribute('position',new THREE.Float32BufferAttribute(riverPoints,3));
+  riverGeo.setAttribute('uv',new THREE.Float32BufferAttribute(riverUV,2));riverGeo.setIndex(riverIndices);riverGeo.computeVertexNormals();
+  const waterMat=new THREE.ShaderMaterial({
+    side:THREE.DoubleSide,uniforms:{t:{value:0}},
+    vertexShader:'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+    fragmentShader:`varying vec2 vUv;uniform float t;void main(){float waves=sin(vUv.y*37.0+sin(vUv.x*16.0)*2.0-t*3.0)*.5+.5;
+      vec3 col=mix(vec3(.025,.38,.44),vec3(.18,.77,.73),waves*.45);col=mix(col,vec3(.8,.95,.92),pow(waves,19.0)*.36);
+      gl_FragColor=vec4(col,1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`
+  });
+  const river=new THREE.Mesh(riverGeo,waterMat);valley.add(river);
+  // Layered mountain silhouettes, rocky cliff and waterfall.
+  const rockMat=new THREE.MeshStandardMaterial({color:0x718398,roughness:.98,flatShading:true});
+  function rock(x,y,z,sx,sy,sz,mat=rockMat){
+    const m=new THREE.Mesh(new THREE.IcosahedronGeometry(1,1),mat);
+    m.position.set(x,y,z);m.scale.set(sx,sy,sz);m.rotation.y=rand()*6.28;
+    m.castShadow=true;m.receiveShadow=true;valley.add(m);return m;
+  }
+  for(let i=0;i<13;i++){
+    const mountain=new THREE.Mesh(new THREE.ConeGeometry(4.5+rand()*4,7+rand()*9,7,2),new THREE.MeshStandardMaterial({color:i%2?0x7898ac:0x6e8ba3,roughness:1,flatShading:true}));
+    mountain.position.set(-39+i*6.5,2.5+rand()*2,-40-rand()*10);mountain.rotation.y=rand()*3;valley.add(mountain);
+  }
+  const cliffMat=new THREE.MeshStandardMaterial({color:0x647e76,roughness:1,flatShading:true});
+  for(let i=0;i<11;i++)rock(-9.0+(i%4)*.95,1.4+(i%3)*.55,-15+Math.floor(i/4)*.4,1.4,2.1,1.15,cliffMat);
+  const falls=new THREE.Mesh(new THREE.PlaneGeometry(1.9,4.5,12,12),waterMat);
+  falls.position.set(-6.9,2.25,-12.8);falls.rotation.y=.27;valley.add(falls);
+  const pool=new THREE.Mesh(new THREE.CircleGeometry(2.4,48),waterMat);
+  pool.rotation.x=-Math.PI/2;pool.position.set(-6.7,.09,-12);valley.add(pool);
+  // Volcano with strata, glowing lava ribbon and smoke clusters.
+  const volcanoMat=new THREE.MeshStandardMaterial({color:0x8b6863,flatShading:true,roughness:1});
+  const volc=new THREE.Mesh(new THREE.CylinderGeometry(1.25,5.5,7.5,22,5,true),volcanoMat);
+  volc.position.set(9,3.7,-23);valley.add(volc);
+  const crater=new THREE.Mesh(new THREE.CircleGeometry(1.23,32),new THREE.MeshBasicMaterial({color:0xff9a36}));
+  crater.rotation.x=-Math.PI/2;crater.position.set(9,7.3,-23);valley.add(crater);
+  const lavaCurve=new THREE.CatmullRomCurve3([new THREE.Vector3(8.7,7.45,-21.9),new THREE.Vector3(8.3,5.9,-20.98),new THREE.Vector3(8.65,4.1,-19.85),new THREE.Vector3(8.2,2.1,-18.6)]);
+  const lava=new THREE.Mesh(new THREE.TubeGeometry(lavaCurve,24,.085,6,false),new THREE.MeshBasicMaterial({color:0xff9a31}));
+  valley.add(lava);
+  const smoke=[];
+  for(let i=0;i<9;i++){
+    const puff=ball(valley,.7,0x9ca4b7,9+i*.08,7.6+i*.37,-23);
+    puff.material.transparent=true;puff.material.opacity=.27;puff.material.depthWrite=false;
+    smoke.push(puff);
+  }
+  // Detailed palms, curved fronds, fern clusters and tropical flowers.
+  const trunkMat=new THREE.MeshStandardMaterial({color:0x84542f,roughness:.96});
+  const leafMats=[0x236b42,0x368e4b,0x50a852].map(color=>new THREE.MeshStandardMaterial({color,roughness:.85,side:THREE.DoubleSide}));
+  function frond(length,width){
+    const verts=[],idx=[],uv=[];
+    for(let i=0;i<=12;i++){
+      const t=i/12,w=Math.sin(Math.PI*t)*width*(1-.3*t),h=Math.sin(t*Math.PI*.9)*.38-t*t*.32;
+      verts.push(t*length,h,-w,t*length,h+.06*Math.sin(Math.PI*t),0,t*length,h,w);
+      uv.push(t,0,t,.5,t,1);
+      if(i<12){const a=i*3;idx.push(a,a+3,a+1,a+1,a+3,a+4,a+1,a+4,a+2,a+2,a+4,a+5);}
+    }
+    const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(verts,3));
+    geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));geo.setIndex(idx);geo.computeVertexNormals();return geo;
+  }
+  const leafGeo=frond(1.65,.27),fernGeo=frond(.65,.12);
+  function palm(x,z,size){
+    const t=new THREE.Group();t.position.set(x,ground(x,z),z);t.scale.setScalar(size);valley.add(t);
+    const curve=new THREE.CatmullRomCurve3([new THREE.Vector3(0,0,0),new THREE.Vector3(.10,.9,0),new THREE.Vector3(.10,1.8,.08),new THREE.Vector3(-.1,2.6,.04)]);
+    const trunk=new THREE.Mesh(new THREE.TubeGeometry(curve,24,.115,9,false),trunkMat);t.add(trunk);trunk.castShadow=true;
+    const rings=new THREE.InstancedMesh(new THREE.TorusGeometry(.114,.013,5,10),trunkMat,16), dummy=new THREE.Object3D();
+    for(let i=0;i<16;i++){dummy.position.copy(curve.getPointAt((i+.3)/16));dummy.rotation.set(Math.PI/2,0,0);dummy.updateMatrix();rings.setMatrixAt(i,dummy.matrix);}
+    t.add(rings);
+    for(let i=0;i<9;i++){
+      const m=new THREE.Mesh(leafGeo,leafMats[i%3]);m.position.set(-.1,2.6,.04);m.rotation.y=i*Math.PI*2/9+rand()*.2;
+      m.rotation.z=.06+rand()*.25;t.add(m);m.castShadow=true;
+    }
+    for(let i=0;i<3;i++){const coco=ball(t,.12,0x85572f,-.1+Math.cos(i*2.1)*.13,2.50,.04+Math.sin(i*2.1)*.13);coco.castShadow=true;}
+  }
+  [[-3.8,-6,1.35],[4.5,-7,1.5],[-6,-9,1.4],[6.8,-11,1.6],[-9,-15,1.6],[8,-15,1.2],[1.1,-12,1],[-12,-20,1.8],[12,-20,1.8]].forEach(p=>palm(...p));
+  // Instanced ground details keep draw calls low even on modest laptops.
+  const plantMaterial=new THREE.MeshStandardMaterial({color:0xffffff,roughness:.92,side:THREE.DoubleSide});
+  const grassBlade=new THREE.BufferGeometry();
+  grassBlade.setAttribute('position',new THREE.Float32BufferAttribute([-.055,0,0,.055,0,0,.015,.33,.055],3));grassBlade.computeVertexNormals();
+  const blades=new THREE.InstancedMesh(grassBlade,plantMaterial,1800);
+  const dummy=new THREE.Object3D();
+  let count=0;
+  for(let i=0;i<2500&&count<1800;i++){
+    let x=(rand()-.5)*35,z=-2-rand()*35;
+    if(z<-4&&Math.abs(x-riverX(z))<1.65)continue;
+    dummy.position.set(x,ground(x,z)-.01,z);dummy.rotation.set(0,rand()*6.28,(rand()-.5)*.4);
+    dummy.scale.setScalar(.45+rand()*.9);dummy.updateMatrix();blades.setMatrixAt(count,dummy.matrix);
+    blades.setColorAt(count,new THREE.Color().setHSL(.24+rand()*.07,.5+rand()*.2,.26+rand()*.2));count++;
+  }
+  blades.count=count;blades.receiveShadow=true;valley.add(blades);
+  const ferns=new THREE.InstancedMesh(fernGeo,plantMaterial,240);
+  for(let i=0;i<240;i++){
+    const a=Math.floor(i/8), x=Math.sin(a*12.33)*12,z=-4-(a%10)*1.5;
+    dummy.position.set(x,ground(x,z)+.05,z);dummy.rotation.set(0,(i%8)*Math.PI/4,.1);
+    dummy.scale.setScalar(.7+((a%4)/4));dummy.updateMatrix();ferns.setMatrixAt(i,dummy.matrix);
+    ferns.setColorAt(i,new THREE.Color(i%2?0x3ea460:0x6bb34f));
+  }valley.add(ferns);
+  for(let i=0;i<22;i++){
+    const x=(i%2?1:-1)*(2.1+rand()*6),z=-4-rand()*14;
+    rock(x,ground(x,z)+.14,z,.28+rand()*.35,.18+rand()*.3,.3+rand()*.3);
+  }
+  const petals=new THREE.InstancedMesh(new THREE.SphereGeometry(1,8,6),new THREE.MeshStandardMaterial({color:0xffffff,roughness:.8}),210);
+  for(let i=0;i<210;i++){
+    const n=Math.floor(i/6),k=i%6,x=Math.sin(n*10.8)*8,z=-3.8-(n%11)*.89;
+    const angle=k*Math.PI*2/5;
+    dummy.position.set(x+(k===5?0:Math.cos(angle)*.085),ground(x,z)+.17,z+(k===5?0:Math.sin(angle)*.085));
+    dummy.scale.set(k===5?.046:.073,.027,k===5?.046:.073);dummy.rotation.set(0,angle,0);dummy.updateMatrix();petals.setMatrixAt(i,dummy.matrix);
+    petals.setColorAt(i,new THREE.Color(k===5?0xffcf55:[0xff8a97,0xffdb7c,0xc1a6ff][n%3]));
+  }valley.add(petals);
+  // Puffy drifting clouds.
+  for(let i=0;i<8;i++){
+    const cloud=new THREE.Group();cloud.position.set(-29+i*8,7.5+i%3,-28-i%2*6);
+    for(let j=0;j<6;j++){
+      const puff=ball(cloud,.78+rand()*.3,0xf7faff,j*.7,Math.sin(j)*.22,Math.sin(j*.6)*.3);
+      puff.scale.set(1.1,.68,.85);
+    }
+    valley.add(cloud);clouds.push(cloud);
+  }
+  const haze=new THREE.FogExp2(0xc0e0da,.036);
+  let valleyTime=0;
+  function animateValley(){
+    valleyTime=performance.now()/1000; waterMat.uniforms.t.value=valleyTime;
+    for(let i=0;i<smoke.length;i++){
+      const t=(valleyTime*.3+i*.17)%1;
+      smoke[i].position.set(9+t*1.4,7.6+t*3.2,-23);
+      smoke[i].scale.setScalar(.7+t*1.2);
+      smoke[i].material.opacity=.24*(1-t);
+    }
+  }
+
+  // ORIGINAL BACKGROUND MUSIC
+
+  let musicEnabled = true;
+  let nextMusicNote = 0;
+  let musicStep = 0;
+
+  const melody = [
+    72,76,79,76,
+    74,77,81,77,
+    76,79,84,79,
+    74,77,79,67,
+    72,76,79,84,
+    81,79,76,74,
+    77,81,79,74,
+    76,74,72,0
+  ];
+
+  const bass = [
+    48,50,52,55,
+    48,53,55,48
+  ];
+
+  function frequency(note){
+    return 440*Math.pow(2,(note-69)/12);
+  }
+
+  function musicNote(note,volume,duration,type){
+    if(!note) return;
+
+    const oscillator = audio.createOscillator();
+    const gain = audio.createGain();
+    const t = audio.currentTime;
+
+    oscillator.type = type;
+    oscillator.frequency.value = frequency(note);
+
+    gain.gain.setValueAtTime(.001,t);
+
+    gain.gain.linearRampToValueAtTime(
+      volume,t+.012
+    );
+
+    gain.gain.exponentialRampToValueAtTime(
+      .001,t+duration
+    );
+
+    oscillator.connect(gain);
+    gain.connect(audio.destination);
+
+    oscillator.start(t);
+    oscillator.stop(t+duration);
+  }
+
+  function playBackgroundMusic(){
+
+    if(
+      !playing ||
+      !musicEnabled ||
+      !audio ||
+      audio.state !== 'running'
+    ){
+      nextMusicNote = 0;
+      return;
+    }
+
+    const now = performance.now();
+
+    if(now < nextMusicNote) return;
+
+    const step = musicStep%melody.length;
+
+    musicNote(
+      melody[step],.022,.28,'triangle'
+    );
+
+    if(step%4===0){
+      musicNote(
+        bass[Math.floor(step/4)],
+        .018,.65,'sine'
+      );
+    }
+
+    if(step%2===1){
+      musicNote(36,.009,.07,'sine');
+    }
+
+    musicStep++;
+    nextMusicNote = now+300;
+  }
+
+  // MUSIC ON/OFF BUTTON
+
+  const musicButton =
+    document.createElement('button');
+
+  musicButton.textContent = '♫ MUSIC ON';
+
+  Object.assign(musicButton.style,{
+    position:'fixed',
+    top:'12px',
+    left:'12px',
+    zIndex:'30',
+    fontSize:'14px',
+    padding:'10px'
+  });
+
+  document.body.appendChild(musicButton);
+
+  function toggleMusic(){
+    musicEnabled = !musicEnabled;
+
+    musicButton.textContent = musicEnabled
+      ? '♫ MUSIC ON'
+      : '♫ MUSIC OFF';
+
+    nextMusicNote = 0;
+  }
+
+  musicButton.onclick = toggleMusic;
+
+  window.addEventListener('keydown',event=>{
+    if(event.key.toLowerCase()==='m' && !event.repeat){
+      toggleMusic();
+    }
+  });
+
+  // UPDATE THE ENVIRONMENT
+
+  const renderBeforeValley =
+    renderer.render.bind(renderer);
+
+  renderer.render = function(s,c){
+
+    const laptopPlaying =
+      playing &&
+      !renderer.xr.enabled &&
+      !renderer.xr.isPresenting;
+
+    valley.visible = laptopPlaying;
+
+    if(laptopPlaying){
+
+      scene.background = null;
+      scene.fog = haze;
+      animateValley();
+
+      for(const cloud of clouds){
+        cloud.position.x += .004;
+
+        if(cloud.position.x>28){
+          cloud.position.x = -28;
+        }
+      }
+    }
+
+    // Quest keeps its real-world background.
+
+    if(renderer.xr.isPresenting){
+      valley.visible = false;
+      scene.background = null;
+      scene.fog = null;
+    }
+
+    playBackgroundMusic();
+
+    renderBeforeValley(s,c);
+  };
+
+  document.title =
+    'Dino & Dragon Bubble Blast v0.7';
+
+  document.querySelector('h2 + p').textContent =
+    'Dinosaur Valley Edition v0.7';
+}
+
+// END OF VERSION 0.7 UPGRADE
+
+// VERSION 0.8 - FIRE DRAGON EDITION
+
+{
+  const fireballs = [];
+  const sparks = [];
+  const pendingShots = [];
+
+  const up = new THREE.Vector3(0,1,0);
+
+  let lastFrame = performance.now();
+  let nextFire = 0;
+  let wasPlaying = false;
+
+  // IMPROVED GRAPHICS
+
+  renderer.setPixelRatio(
+    Math.min(window.devicePixelRatio || 1, 2)
+  );
+
+  renderer.setSize(innerWidth,innerHeight);
+
+  const rimLight = new THREE.DirectionalLight(
+    0xffe4bb,.65
+  );
+
+  rimLight.position.set(-3,5,-4);
+  scene.add(rimLight);
+
+  // SMOOTHER CREATURE MODELS
+
+  const previousBall = ball;
+
+  ball = function(group,radius,color,x,y,z){
+    return shape(
+      group,
+      new THREE.SphereGeometry(radius,32,24),
+      color,x,y,z
+    );
+  };
+
+  // BETTER SPAWN DISTANCE AND SPACING
+
+  const previousSpawn = spawnCharacter;
+
+  spawnCharacter = function(){
+
+    previousSpawn();
+
+    const g = characters[characters.length-1];
+
+    if(!g) return;
+
+    let bestPosition = null;
+    let bestSpacing = -1;
+
+    for(let attempt=0;attempt<22;attempt++){
+
+      const angle = (Math.random()-.5)*(activeLevel.creatures>3?1.43:1.05);
+
+      const direction = forward.clone()
+        .applyAxisAngle(up,angle);
+
+      const distance = 2.8+Math.random()*.85+(activeLevel.creatures>3?.25:0);
+
+      const candidate = player.clone()
+        .addScaledVector(direction,distance);
+
+      candidate.y = g.position.y;
+
+      let spacing = 10;
+
+      for(const other of characters){
+
+        if(other===g) continue;
+
+        spacing = Math.min(
+          spacing,
+          candidate.distanceTo(other.position)
+        );
+      }
+
+      if(spacing>bestSpacing){
+        bestSpacing = spacing;
+        bestPosition = candidate;
+      }
+    }
+
+    if(bestPosition){
+      g.position.copy(bestPosition);
+    }
+
+    g.userData.baseY = g.position.y;
+    setCreatureHome(g);
+    g.lookAt(player.x,g.position.y,player.z);
+  };
+
+  // FASTER, LONGER-RANGE BUBBLES
+
+  const previousFireBubble = fireBubble;
+
+  fireBubble = function(controller){
+
+    const before = bubbles.length;
+
+    previousFireBubble(controller);
+
+    for(let i=before;i<bubbles.length;i++){
+
+      bubbles[i].userData.velocity
+        .normalize()
+        .multiplyScalar(5);
+
+      bubbles[i].userData.life = 3;
+    }
+  };
+
+  const haloCanvas=document.createElement('canvas');haloCanvas.width=haloCanvas.height=128;
+  const haloCtx=haloCanvas.getContext('2d');
+  const haloGradient=haloCtx.createRadialGradient(64,64,4,64,64,64);
+  haloGradient.addColorStop(0,'rgba(255,245,152,1)');
+  haloGradient.addColorStop(.25,'rgba(255,154,40,.8)');
+  haloGradient.addColorStop(1,'rgba(255,70,0,0)');
+  haloCtx.fillStyle=haloGradient;haloCtx.fillRect(0,0,128,128);
+  const haloMap=new THREE.CanvasTexture(haloCanvas);
+  // CREATE GLOWING FIREBALLS
+
+  function launchFireball(shooter){
+
+    // Both dragon and dinosaur mouths are articulated in this build.
+    shooter.userData.fireUntil=performance.now()+350;
+    shooter.lookAt(player.x,shooter.position.y,player.z);
+    shooter.updateWorldMatrix(true,false);
+
+    const origin = shooter.localToWorld(
+      new THREE.Vector3(0,shooter.userData.kind==='dino'?.31:.35,.49)
+    );
+
+    const direction = player.clone()
+      .sub(origin)
+      .normalize();
+
+    const fire = new THREE.Group();
+
+    const core = new THREE.Mesh(
+      new THREE.SphereGeometry(.11,20,16),
+      new THREE.MeshBasicMaterial({
+        color:0xffee55
+      })
+    );
+
+    fire.add(core);
+
+    const outer = new THREE.Mesh(
+      new THREE.SphereGeometry(.18,20,16),
+      new THREE.MeshBasicMaterial({
+        color:0xff6600,
+        transparent:true,
+        opacity:.65,
+        depthWrite:false
+      })
+    );
+
+    fire.add(outer);
+
+    const glow = new THREE.Mesh(
+      new THREE.SphereGeometry(.24,16,12),
+      new THREE.MeshBasicMaterial({
+        color:0xff3300,
+        transparent:true,
+        opacity:.18,
+        depthWrite:false
+      })
+    );
+
+    fire.add(glow);
+    const halo=new THREE.Sprite(new THREE.SpriteMaterial({map:haloMap,transparent:true,blending:THREE.AdditiveBlending,depthWrite:false,opacity:.72}));
+    halo.scale.set(.75,.75,1);fire.add(halo);
+    const tailMesh=new THREE.Mesh(new THREE.ConeGeometry(.15,.48,16),new THREE.MeshBasicMaterial({color:0xff7832,transparent:true,opacity:.43,depthWrite:false}));
+    tailMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),direction.clone().negate());
+    tailMesh.position.copy(direction).multiplyScalar(-.19);
+    fire.add(tailMesh);
+
+    fire.position.copy(origin);
+
+    fire.userData.velocity =
+      direction.multiplyScalar(activeLevel.speed);
+    fire.userData.sourceKind = shooter.userData.kind;
+    fire.userData.sourceId = shooter.uuid;
+
+    fire.userData.life = 6;
+    fire.userData.outer = outer;
+
+    scene.add(fire);
+    fireballs.push(fire);
+
+    // Fire-breathing sound
+
+    tone(180,65,.45,'sawtooth',.035);
+    tone(450,100,.3,'triangle',.025);
+  }
+
+  // FIRE AND WATER PARTICLES
+
+  function makeSpark(position,color,life){
+
+    if(sparks.length>=100) return;
+
+    const spark = new THREE.Mesh(
+      new THREE.SphereGeometry(.035,8,6),
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent:true,
+        opacity:1,
+        depthWrite:false
+      })
+    );
+
+    spark.position.copy(position);
+
+    spark.userData.velocity =
+      new THREE.Vector3(
+        (Math.random()-.5)*1.2,
+        Math.random()*.6,
+        (Math.random()-.5)*1.2
+      );
+
+    spark.userData.life = life;
+    spark.userData.maxLife = life;
+
+    scene.add(spark);
+    sparks.push(spark);
+  }
+
+  function extinguish(position){
+
+    for(let i=0;i<14;i++){
+
+      makeSpark(
+        position,
+        i%2 ? 0x66ddff : 0xffffff,
+        .55
+      );
+    }
+
+    tone(950,150,.25,'triangle',.06);
+    tone(523,1047,.18,'sine',.035);
+  }
+
+  // FIREBALL WARNING AND SCORE FEEDBACK
+
+  let message = '';
+  let messageUntil = 0;
+
+  function showMessage(text){
+
+    message = text;
+    messageUntil = performance.now()+1800;
+
+    updateHUD();
+  }
+
+  const previousHUD = updateHUD;
+
+  updateHUD = function(){
+
+    previousHUD();
+
+    if(
+      message &&
+      performance.now()<messageUntil
+    ){
+
+      ctx.fillStyle = '#47206b';
+      ctx.fillRect(0,0,512,128);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 34px Arial';
+
+      ctx.fillText(
+        'SCORE: '+score,256,45
+      );
+
+      ctx.font = 'bold 27px Arial';
+      ctx.fillText(message,256,96);
+
+      hudTexture.needsUpdate = true;
+    }
+  };
+
+  // KEEP CREATURES AWAY FROM PLAYER
+
+  function spaceCreatures(dt){
+
+    for(const g of characters){
+
+      const away = new THREE.Vector3(
+        g.position.x-player.x,
+        0,
+        g.position.z-player.z
+      );
+
+      const distance = away.length();
+
+      if(distance<2.6){
+
+        if(distance<.001){
+          away.copy(forward);
+        }
+
+        away.normalize();
+
+        g.position.x =
+          player.x+away.x*2.6;
+
+        g.position.z =
+          player.z+away.z*2.6;
+      }
+    }
+
+    // Separate overlapping creatures
+
+    for(let i=0;i<characters.length;i++){
+
+      for(let j=i+1;j<characters.length;j++){
+
+        const a = characters[i];
+        const b = characters[j];
+
+        const delta = new THREE.Vector3(
+          a.position.x-b.position.x,
+          0,
+          a.position.z-b.position.z
+        );
+
+        const distance = delta.length();
+
+        if(distance<.85){
+
+          if(distance<.001){
+            delta.set(1,0,0);
+          }
+
+          delta.normalize();
+
+          const push = Math.min(
+            (.85-distance)*.5,
+            dt*.65
+          );
+
+          a.position.addScaledVector(
+            delta,push
+          );
+
+          b.position.addScaledVector(
+            delta,-push
+          );
+        }
+      }
+    }
+
+    for(const g of characters){
+
+      const away = new THREE.Vector3(
+        g.position.x-player.x,
+        0,
+        g.position.z-player.z
+      );
+
+      if(away.length()<2.6){
+
+        if(away.lengthSq()<.000001){
+          away.copy(forward);
+        }
+
+        away.normalize();
+
+        g.position.x =
+          player.x+away.x*2.6;
+
+        g.position.z =
+          player.z+away.z*2.6;
+      }
+
+      // Orientation is controlled by the walking/flying animation now.
+    }
+  }
+
+  // UPDATE FIREBALL CHALLENGE
+
+  function updateFireballs(dt,now){
+
+    // A short visible wind-up gives the player time to aim. Shots from
+    // different creatures are staggered by 130 ms, not duplicated.
+    if(now>=nextFire){
+      const eligible=characters.filter(g=>
+        !Number.isFinite(g.userData.taggedAt) && (g.userData.kind==='dragon' || (activeLevel.dinoFire && g.userData.kind==='dino'))
+      ).sort((a,b)=>(a.userData.lastAttack||0)-(b.userData.lastAttack||0));
+      const capacity=Math.min(activeLevel.volley,activeLevel.cap-fireballs.length-pendingShots.length);
+      const selected=[];
+      if(capacity>0){
+        if(activeLevel.dinoFire && capacity>=2){
+          const dragon=eligible.find(g=>g.userData.kind==='dragon');
+          const dino=eligible.find(g=>g.userData.kind==='dino');
+          if(dragon)selected.push(dragon);
+          if(dino)selected.push(dino);
+        }
+        for(const shooter of eligible){
+          if(selected.length>=capacity)break;
+          if(!selected.includes(shooter))selected.push(shooter);
+        }
+        for(let i=0;i<selected.length;i++){
+          const shooter=selected[i];
+          shooter.userData.lastAttack=now;
+          shooter.userData.fireUntil=now+650+i*130;
+          pendingShots.push({shooter,at:now+420+i*130});
+        }
+        if(selected.length)showMessage(selected.length===1?'INCOMING FIREBALL!':selected.length+' FIREBALLS INCOMING!');
+      }
+      nextFire=now+activeLevel.interval[0]+Math.random()*(activeLevel.interval[1]-activeLevel.interval[0]);
+    }
+
+    for(let i=pendingShots.length-1;i>=0;i--){
+      const pending=pendingShots[i];
+      if(!characters.includes(pending.shooter)||Number.isFinite(pending.shooter.userData.taggedAt)){
+        pendingShots.splice(i,1);
+      }else if(now>=pending.at){
+        if(fireballs.length<activeLevel.cap)launchFireball(pending.shooter);
+        pendingShots.splice(i,1);
+      }
+    }
+
+    for(let i=fireballs.length-1;i>=0;i--){
+
+      const fire = fireballs[i];
+
+      const fireBefore=fire.position.clone();
+      fire.position.addScaledVector(
+        fire.userData.velocity,dt
+      );
+
+      fire.userData.life -= dt;
+
+      fire.userData.outer.scale.setScalar(
+        1+Math.sin(now*.025)*.18
+      );
+
+      if(Math.random()<dt*12){
+
+        makeSpark(
+          fire.position,
+          Math.random()<.5
+            ? 0xffaa00
+            : 0xff4400,
+          .4
+        );
+      }
+
+      let extinguished = false;
+
+      // Bubbles extinguish fireballs
+
+      for(let j=bubbles.length-1;j>=0;j--){
+
+        const bubble = bubbles[j];
+
+        const radius =
+          .22+.075*bubble.scale.x;
+
+        const a=(bubble.userData.previous||bubble.position).clone().sub(fireBefore);
+        const b=bubble.position.clone().sub(fire.position);
+        const delta=b.clone().sub(a);
+        const t=delta.lengthSq()>.000001?THREE.MathUtils.clamp(-a.dot(delta)/delta.lengthSq(),0,1):0;
+        if(a.addScaledVector(delta,t).lengthSq()<radius*radius){
+
+          extinguish(fire.position);
+
+          oldRemove(bubble);
+          bubbles.splice(j,1);
+
+          score += 250;
+
+          showMessage('FIRE OUT! +250');
+
+          extinguished = true;
+
+          break;
+        }
+      }
+
+      if(extinguished){
+
+        oldRemove(fire);
+        fireballs.splice(i,1);
+
+        continue;
+      }
+
+      // Fireball reaches player
+
+      if(new THREE.Line3(fireBefore,fire.position).closestPointToPoint(player,true,new THREE.Vector3()).distanceTo(player)<.4){
+
+        score = Math.max(0,score-100);
+
+        tone(220,90,.3,'triangle',.06);
+
+        showMessage('FIRE HIT! -100');
+
+        oldRemove(fire);
+        fireballs.splice(i,1);
+
+        continue;
+      }
+
+      if(fire.userData.life<=0){
+
+        oldRemove(fire);
+        fireballs.splice(i,1);
+      }
+    }
+  }
+
+  // PARTICLE ANIMATION
+
+  function updateSparks(dt){
+
+    for(let i=sparks.length-1;i>=0;i--){
+
+      const spark = sparks[i];
+
+      spark.userData.life -= dt;
+
+      spark.position.addScaledVector(
+        spark.userData.velocity,dt
+      );
+
+      spark.material.opacity = Math.max(
+        0,
+        spark.userData.life/
+        spark.userData.maxLife
+      );
+
+      if(spark.userData.life<=0){
+
+        oldRemove(spark);
+        sparks.splice(i,1);
+      }
+    }
+  }
+
+  // CLEAN UP BETWEEN GAMES
+
+  function clearFire(){
+
+    fireballs.forEach(oldRemove);
+    sparks.forEach(oldRemove);
+
+    fireballs.length = 0;
+    sparks.length = 0;
+    pendingShots.length = 0;
+
+    message = '';
+    messageUntil = 0;
+  }
+
+  // CONNECT TO EXISTING GAME
+
+  const previousRender =
+    renderer.render.bind(renderer);
+
+  renderer.render = function(s,c){
+
+    const now = performance.now();
+
+    const dt = Math.min(
+      (now-lastFrame)/1000,.05
+    );
+
+    lastFrame = now;
+
+    if(playing){
+
+      if(!wasPlaying){
+
+        clearFire();
+
+        nextFire = now+activeLevel.interval[0];
+      }
+
+      spaceCreatures(dt);
+      updateFireballs(dt,now);
+      updateSparks(dt);
+
+      if(
+        message &&
+        now>=messageUntil
+      ){
+
+        message = '';
+        updateHUD();
+      }
+
+    }else if(wasPlaying){
+
+      clearFire();
+    }
+
+    wasPlaying = playing;
+
+    previousRender(s,c);
+  };
+
+  document.title =
+    'Dino & Dragon Bubble Blast v0.8';
+
+  document.querySelector('h2 + p').textContent =
+    'Fire Dragon Edition v0.8';
+
+}
+
+// END OF VERSION 0.8 UPGRADE
+
+// v0.9 — original sculpted creature models. Shared texture maps are retained
+// between spawns; per-creature meshes and materials are disposed by v0.8.
+{
+  const makeTexture = (type) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 512;
+    const c = canvas.getContext('2d');
+    c.fillStyle = '#a7a7a7';
+    c.fillRect(0,0,512,512);
+    let seed = 4181;
+    const rnd = () => ((seed = Math.imul(1664525,seed)+1013904223|0)>>>0)/4294967296;
+    if(type==='scales'){
+      for(let y=-12,row=0;y<524;y+=15,row++){
+        for(let x=-15;x<527;x+=19){
+          const px=x+(row%2)*9.5, v=140+Math.floor(rnd()*70);
+          c.beginPath();
+          c.ellipse(px,y,10,9,0,0,Math.PI*2);
+          c.fillStyle='rgb('+v+','+v+','+v+')';
+          c.fill(); c.strokeStyle='#747474'; c.lineWidth=1.1; c.stroke();
+          c.beginPath();c.ellipse(px-1,y-2,6,4,0,Math.PI,Math.PI*2);
+          c.strokeStyle='rgba(250,250,250,.32)';c.stroke();
+        }
+      }
+    } else {
+      for(let y=0;y<512;y+=26){
+        const gr=c.createLinearGradient(0,y,0,y+26);
+        gr.addColorStop(0,'#737373');gr.addColorStop(.16,'#b4b4b4');
+        gr.addColorStop(.55,'#e0e0e0');gr.addColorStop(1,'#ababab');
+        c.fillStyle=gr;c.fillRect(0,y,512,26);
+      }
+    }
+    for(let i=0;i<22000;i++){
+      let g=rnd()<.5?255:0;
+      c.fillStyle='rgba('+g+','+g+','+g+',.055)';
+      c.fillRect(rnd()*512,rnd()*512,1.3,1.3);
+    }
+    const t=new THREE.CanvasTexture(canvas);
+    t.wrapS=t.wrapT=THREE.RepeatWrapping;
+    t.anisotropy=Math.min(4,renderer.capabilities.getMaxAnisotropy());
+    return t;
+  };
+  const scales=makeTexture('scales');
+  const bellyMap=makeTexture('belly');
+  function mat(color,kind='smooth'){
+    const options={color,roughness:.52,metalness:.015};
+    if(kind==='skin')Object.assign(options,{map:scales,bumpMap:scales,bumpScale:.009,roughness:.73});
+    if(kind==='belly')Object.assign(options,{map:bellyMap,bumpMap:bellyMap,bumpScale:.009,roughness:.8});
+    if(kind==='eye')Object.assign(options,{roughness:.12});
+    return new THREE.MeshStandardMaterial(options);
+  }
+  const v=(x,y,z)=>new THREE.Vector3(x,y,z);
+  function mesh(group,geo,color,kind='smooth'){
+    const m=new THREE.Mesh(geo,mat(color,kind));
+    m.castShadow=true; m.receiveShadow=true;
+    group.add(m);return m;
+  }
+  function egg(group,color,pos,scale,kind='smooth'){
+    const m=mesh(group,new THREE.SphereGeometry(1,24,16),color,kind);
+    m.position.set(...pos);m.scale.set(...scale);
+    return m;
+  }
+  // Smoothly tapered organic tube for horns, spines, limbs, tails and wing bones.
+  function taper(group,points,radii,color,kind='smooth',sides=9){
+    const curve=new THREE.CatmullRomCurve3(points.map(p=>v(...p)));
+    const n=Math.max(12,points.length*5);
+    const frames=curve.computeFrenetFrames(n,false);
+    const positions=[],uv=[],indices=[];
+    for(let i=0;i<=n;i++){
+      const u=i/n, p=curve.getPointAt(u), k=u*(radii.length-1), j=Math.min(radii.length-2,Math.floor(k));
+      const r=THREE.MathUtils.lerp(radii[j],radii[j+1],k-j);
+      for(let a=0;a<=sides;a++){
+        const angle=a/sides*2*Math.PI;
+        const q=p.clone().addScaledVector(frames.normals[i],Math.cos(angle)*r).addScaledVector(frames.binormals[i],Math.sin(angle)*r);
+        positions.push(q.x,q.y,q.z);uv.push(a/sides,u);
+        if(i<n&&a<sides){const at=i*(sides+1)+a;indices.push(at,at+1,at+sides+1,at+1,at+sides+2,at+sides+1);}
+      }
+    }
+    const geo=new THREE.BufferGeometry();
+    geo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+    geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+    geo.setIndex(indices);geo.computeVertexNormals();
+    return mesh(group,geo,color,kind);
+  }
+  function eye(group,s,y,z,iris){
+    const x=s*.145;
+    const eyeGroup=new THREE.Group();eyeGroup.position.set(x,y,z);group.add(eyeGroup);
+    egg(eyeGroup,0x241b33,[0,0,-.021],[.097,.111,.066]);
+    egg(eyeGroup,0xfff4d9,[0,0,0],[.083,.096,.060],'eye');
+    const pupil=new THREE.Group();pupil.position.set(s*.007,.003,.051);eyeGroup.add(pupil);
+    egg(pupil,iris,[0,0,0],[.048,.063,.015],'eye');
+    egg(pupil,0x130e24,[0,0,.012],[.025,.044,.011],'eye');
+    egg(pupil,0xffffff,[-.016,.024,.023],[.015,.018,.006],'eye');
+    egg(pupil,0xffffff,[.014,-.018,.024],[.006,.007,.003],'eye');
+    eyeGroup.userData.pupil=pupil;return eyeGroup;
+  }
+  function leg(group,s,color,footY,z=.04){
+    const joint=new THREE.Group();joint.position.set(s*.135,-.03,z);group.add(joint);
+    egg(joint,color,[0,-.08,-.015],[.12,.17,.12],'skin');
+    egg(joint,color,[s*.019,footY+.035,.035],[.087,.11,.095],'skin');
+    egg(joint,color,[s*.025,footY,.095],[.115,.067,.15],'skin');
+    for(let i=0;i<3;i++){
+      egg(joint,0xe6d6a3,[s*.025+(i-1)*.064,footY+.005,.216-Math.abs(i-1)*.018],[.026,.024,.033]);
+    }
+    return joint;
+  }
+  function wing(group,s){
+    const w=new THREE.Group();w.position.set(s*.18,.24,-.10);group.add(w);
+    const outline=new THREE.Shape();
+    outline.moveTo(0,0);
+    outline.quadraticCurveTo(s*.16,.31,s*.30,.43);
+    outline.quadraticCurveTo(s*.46,.53,s*.67,.42);
+    outline.quadraticCurveTo(s*.56,.26,s*.64,.04);
+    outline.quadraticCurveTo(s*.46,.15,s*.43,-.045);
+    outline.quadraticCurveTo(s*.28,.08,s*.22,-.12);
+    outline.quadraticCurveTo(s*.11,-.015,0,0);
+    const membrane=new THREE.Mesh(new THREE.ShapeGeometry(outline,22),new THREE.MeshStandardMaterial({
+      color:0x64ddad,roughness:.74,side:THREE.DoubleSide,emissive:0x0b271f,emissiveIntensity:.2
+    }));w.add(membrane);membrane.castShadow=true;
+    const bones=[
+      [[0,0,0],[s*.16,.30,.015],[s*.30,.43,0],[s*.67,.42,0]],
+      [[s*.30,.43,0],[s*.50,.23,.02],[s*.64,.04,0]],
+      [[s*.30,.43,.005],[s*.37,.19,.022],[s*.43,-.045,0]],
+      [[s*.30,.43,.005],[s*.20,.18,.022],[s*.22,-.12,0]]
+    ];
+    bones.forEach((p,i)=>taper(w,p,i===0?[.035,.027,.017,.004]:[.022,.013,.004],0x7450a9,'skin',7));
+    egg(w,0xffd58a,[s*.30,.43,.015],[.022,.037,.02]);
+    return w;
+  }
+  createDragon=function(){
+    const g=new THREE.Group(), purple=0xb074f6, lilac=0xcca0ff, gold=0xffcc70;
+    const brows=[];
+    egg(g,purple,[0,.06,-.02],[.235,.295,.255],'skin');
+    egg(g,0xf4c8a2,[0,.06,.18],[.182,.235,.10],'belly');
+    egg(g,purple,[0,.29,.035],[.179,.204,.17],'skin');
+    egg(g,purple,[0,.46,.075],[.263,.249,.235],'skin');
+    egg(g,lilac,[0,.408,.265],[.205,.117,.20],'skin');
+    // Hinged lower jaw, dark mouth and tiny rounded teeth.
+    const jaw=new THREE.Group();jaw.position.set(0,.344,.18);g.add(jaw);
+    egg(jaw,0x562650,[0,-.006,.128],[.145,.034,.135]);
+    egg(jaw,0xe9b9b4,[0,-.049,.133],[.155,.043,.145]);
+    egg(jaw,0xee87a0,[0,.008,.147],[.071,.012,.079]);
+    for(const s of [-1,1]){
+      egg(jaw,0xfff1cf,[s*.109,.018,.15],[.021,.030,.018]);
+      egg(g,0x663b83,[s*.074,.446,.429],[.027,.015,.014]);
+      egg(g,lilac,[s*.19,.387,.225],[.071,.064,.064],'skin');
+      const brow=egg(g,purple,[s*.146,.581,.24],[.102,.024,.038],'skin');brow.rotation.z=s*.21;brows.push({mesh:brow,side:s,baseY:brow.position.y});
+      taper(g,[[s*.155,.62,.015],[s*.174,.745,-.01],[s*.135,.815,-.048]],[.061,.04,0.002],gold);
+      taper(g,[[s*.245,.53,.02],[s*.30,.59,-.04],[s*.31,.65,-.09]],[.06,.035,.003],lilac);
+      const arm=new THREE.Group();arm.position.set(s*.20,.13,.02);g.add(arm);
+      egg(arm,purple,[s*.035,-.035,.02],[.075,.105,.083],'skin');
+      egg(arm,lilac,[s*.06,-.105,.085],[.075,.051,.071],'skin');
+      for(let i=0;i<3;i++)egg(arm,gold,[s*.06+(i-1)*.036,-.117,.132],[.014,.018,.022]);
+    }
+    const eyes=[eye(g,-1,.51,.259,0xe2a330),eye(g,1,.51,.259,0xe2a330)];
+    const legs=[leg(g,-1,purple,-.17),leg(g,1,purple,-.17)];
+    const wings=[-1,1].map(s=>({wing:wing(g,s),side:s}));
+    const tail=new THREE.Group();tail.position.set(0,.025,-.19);g.add(tail);
+    taper(tail,[[0,0,0],[0,-.016,-.16],[.015,.045,-.34],[.075,.135,-.49],[.10,.21,-.59]],[.127,.105,.072,.046,.012],purple,'skin');
+    egg(tail,gold,[.10,.218,-.59],[.043,.081,.027]);
+    for(let i=0;i<4;i++)taper(g,[[0,.64-i*.105,-.12-i*.027],[0,.69-i*.105,-.16-i*.035],[0,.66-i*.105,-.20-i*.035]],[.041,.026,.003],gold);
+    g.userData.kind='dragon';g.userData.wings=wings;g.userData.tail=tail;
+    g.userData.jaw=jaw;g.userData.eyes=eyes;g.userData.legs=legs;g.userData.brows=brows;return g;
+  };
+  createDino=function(){
+    const g=new THREE.Group(), green=0x70c964, pale=0xe1ec8c, dark=0x31885b;
+    const brows=[];
+    egg(g,green,[0,.035,-.04],[.229,.268,.26],'skin');
+    egg(g,pale,[0,.035,.166],[.172,.223,.096],'belly');
+    egg(g,green,[0,.27,.055],[.167,.19,.183],'skin');
+    egg(g,green,[0,.44,.08],[.249,.224,.235],'skin');
+    egg(g,0x9bdc77,[0,.373,.265],[.219,.126,.195],'skin');
+    const jaw=new THREE.Group();jaw.position.set(0,.31,.15);g.add(jaw);
+    egg(jaw,0x385239,[0,0,.148],[.174,.029,.145]);
+    egg(jaw,pale,[0,-.04,.15],[.178,.048,.151]);
+    for(const s of [-1,1]){
+      egg(g,0x41684b,[s*.09,.414,.438],[.028,.015,.012]);
+      egg(g,0x9bdc77,[s*.19,.367,.22],[.061,.051,.067],'skin');
+      for(let i=0;i<3;i++)egg(g,dark,[s*(.146+i*.027),.382+(i%2)*.014,.281-i*.035],[.013,.010,.011]);
+      const b=egg(g,green,[s*.145,.551,.24],[.103,.024,.042],'skin');b.rotation.z=s*.17;brows.push({mesh:b,side:s,baseY:b.position.y});
+      egg(jaw,0xffffe1,[s*.13,.017,.17],[.017,.023,.015]);
+      taper(g,[[s*.18,.12,.035],[s*.245,.05,.11],[s*.235,.035,.19]],[.068,.05,.029],green,'skin');
+      for(let i=0;i<2;i++)egg(g,0xe3d7a0,[s*.23+(i-.5)*.04,.034,.21],[.014,.015,.025]);
+    }
+    const eyes=[eye(g,-1,.485,.255,0x83ad45),eye(g,1,.485,.255,0x83ad45)];
+    const legs=[leg(g,-1,green,-.17),leg(g,1,green,-.17)];
+    const tail=new THREE.Group();tail.position.set(0,.018,-.19);g.add(tail);
+    taper(tail,[[0,0,0],[0,-.035,-.18],[.03,.025,-.36],[.09,.06,-.54],[.12,.13,-.67]],[.14,.117,.078,.042,.009],green,'skin');
+    for(let i=0;i<5;i++){
+      const x=0,y=.59-i*.088,z=-.12-i*.07;
+      taper(g,[[x,y,z],[x,y+.095,z-.025],[x,y+.04,z-.073]],[.053,.039,.004],dark,'skin');
+    }
+    g.userData.kind='dino';g.userData.tail=tail;g.userData.jaw=jaw;
+    g.userData.legs=legs;g.userData.eyes=eyes;g.userData.brows=brows;return g;
+  };
+  // Retain the tested size and collision radius. Secondary motions are visual only.
+  const prev=renderer.render.bind(renderer);
+  renderer.render=function(s,c){
+    if(playing){
+      const t=performance.now()/1000;
+      for(const g of characters){
+        const u=g.userData, phase=u.phase||0;
+        const now=performance.now();
+        const surprised=Number.isFinite(u.taggedAt);
+        const angry=!surprised&&(u.fireUntil||0)>now;
+        u.expression=surprised?'surprised':angry?'focused':'happy';
+        const dragon=u.kind==='dragon';
+        const stride=Math.min(1,(u.motionSpeed||0)/.30);
+        if(u.legs)u.legs.forEach((leg,i)=>{
+          if(dragon)leg.rotation.x=.09+Math.sin(t*3+phase+i*Math.PI)*.13;
+          else if(u.hopping)leg.rotation.x=-.28;
+          else leg.rotation.x=Math.sin((u.walkPhase||0)+i*Math.PI)*.43*stride;
+        });
+        const blink=Math.pow(Math.max(0,Math.sin(t*1.25+phase)),60);
+        if(u.eyes)u.eyes.forEach((e,i)=>{
+          e.scale.y=surprised?1.30:angry?.70:1-.93*blink;
+          e.scale.x=surprised?1.10:1;
+          const pupil=e.userData.pupil;
+          pupil.position.x=surprised||angry?0:Math.sin(t*1.7+phase)*.017;
+          pupil.position.y=angry?-.007:Math.cos(t*1.15+phase)*.014;
+          pupil.scale.setScalar(surprised?.78:1);
+        });
+        if(u.brows)u.brows.forEach(b=>{
+          b.mesh.rotation.z=b.side*(surprised?-.25:angry?.58:.10+.12*Math.sin(t*1.9+phase));
+          b.mesh.position.y=b.baseY+(surprised?.067:angry?-.025:.005);
+        });
+        if(u.jaw)u.jaw.rotation.x=surprised?.42:angry?.58:.035+.035*Math.sin(t*3+phase);
+        if(u.tail&&u.kind==='dino')u.tail.rotation.y=Math.sin((u.walkPhase||0)*.7)*.26*stride;
+      }
+    }
+    prev(s,c);
+  };
+}
+
+// v0.9 — graphics presets, enhanced particles, iridescent bubbles and menu
+{
+  const canvas=renderer.domElement;
+  const menu=document.createElement('main');menu.className='launch-panel';
+  const heading=document.querySelector('h1'),subheading=document.querySelector('h2'),edition=document.querySelector('h2 + p');
+  const quest=document.getElementById('start'),laptop=quest.nextElementSibling,status=document.getElementById('status');
+  document.body.insertBefore(menu,heading);
+  [heading,subheading,edition,quest,laptop,status].forEach(e=>menu.appendChild(e));
+  const controls=document.createElement('div');controls.className='quality-controls';
+  const quality=document.createElement('select');quality.id='graphics-quality';
+  const label=document.createElement('label');label.htmlFor=quality.id;label.textContent='Graphics quality';
+  [['auto','Auto (recommended)'],['performance','Performance'],['high','High'],['ultra','Ultra (laptop)']].forEach(([v,t])=>{
+    const option=document.createElement('option');option.value=v;option.textContent=t;quality.appendChild(option);
+  });
+  controls.append(label,quality);menu.insertBefore(controls,quest);
+  const levelControls=document.createElement('div');levelControls.className='level-controls quality-controls';
+  const levelSelect=document.createElement('select');levelSelect.id='challenge-level';
+  const levelLabel=document.createElement('label');levelLabel.htmlFor=levelSelect.id;levelLabel.textContent='Choose a level';
+  LEVELS.forEach((level,index)=>{
+    const option=document.createElement('option');option.value=String(index);option.textContent=level.name;levelSelect.appendChild(option);
+  });
+  levelSelect.value='0';
+  const levelHint=document.createElement('p');levelHint.className='level-hint';levelHint.textContent=LEVELS[0].description;
+  levelSelect.addEventListener('change',()=>{levelHint.textContent=LEVELS[Number(levelSelect.value)]?.description||LEVELS[0].description;});
+  levelControls.append(levelLabel,levelSelect,levelHint);
+  menu.insertBefore(levelControls,controls);
+  const encourageRow=document.createElement('label');encourageRow.className='encourage-control';
+  const encourageInput=document.createElement('input');encourageInput.type='checkbox';encourageInput.id='positive-messages';encourageInput.checked=true;
+  const encourageLabel=document.createElement('span');encourageLabel.textContent='Positive messages';
+  encourageRow.append(encourageInput,encourageLabel);menu.insertBefore(encourageRow,quest);
+
+  const messageCanvas=document.createElement('canvas');messageCanvas.width=1024;messageCanvas.height=144;
+  const messageCtx=messageCanvas.getContext('2d');const messageTexture=new THREE.CanvasTexture(messageCanvas);
+  const messageHUD=new THREE.Mesh(new THREE.PlaneGeometry(.88,.124),new THREE.MeshBasicMaterial({map:messageTexture,transparent:true,depthTest:false,depthWrite:false}));
+  messageHUD.name='encouragementHUD';messageHUD.position.set(0,.49,-1.28);messageHUD.renderOrder=102;
+  messageHUD.visible=false;camera.add(messageHUD);
+  const encouragements=[
+    'Believe in yourself.','Be brave, but be kind.','Mistakes help us learn.',
+    'Never give up.','Be thankful for today.','Your family loves you.','God loves you.'
+  ];
+  let messageIndex=0,messageDeadline=0,nextEncouragement=Infinity,maxMilestone=0,encouragementEnabled=true;
+  function showEncouragement(now){
+    const text=encouragements[messageIndex++%encouragements.length];
+    messageCtx.clearRect(0,0,1024,144);
+    messageCtx.fillStyle='rgba(20,43,48,.92)';messageCtx.fillRect(0,0,1024,144);
+    messageCtx.fillStyle='#f3d984';messageCtx.fillRect(0,0,1024,5);
+    messageCtx.font='bold 48px Arial';messageCtx.textAlign='center';messageCtx.textBaseline='middle';
+    messageCtx.fillStyle='#fff8d9';messageCtx.fillText(text,512,77,960);
+    messageTexture.needsUpdate=true;messageDeadline=now+4300;nextEncouragement=now+28000;
+  }
+
+  // Small, readable 3D level label displayed above the existing score HUD.
+  const levelCanvas=document.createElement('canvas');levelCanvas.width=512;levelCanvas.height=96;
+  const levelCtx=levelCanvas.getContext('2d');
+  const levelTexture=new THREE.CanvasTexture(levelCanvas);
+  const levelHud=new THREE.Mesh(new THREE.PlaneGeometry(.47,.088),new THREE.MeshBasicMaterial({map:levelTexture,transparent:true,depthTest:false,depthWrite:false}));
+  levelHud.position.set(0,-.214,-1.2);levelHud.renderOrder=101;levelHud.visible=false;camera.add(levelHud);
+  function drawLevel(){
+    levelCtx.clearRect(0,0,512,96);levelCtx.fillStyle='rgba(16,37,49,.92)';levelCtx.fillRect(0,0,512,96);
+    levelCtx.fillStyle='#f7db85';levelCtx.font='bold 40px Arial';levelCtx.textAlign='center';
+    levelCtx.fillText('LEVEL '+(levelIndex+1)+' · '+activeLevel.short,256,61);
+    levelTexture.needsUpdate=true;
+  }
+
+  heading.textContent='Dino & Dragon';subheading.textContent='BUBBLE BLAST';edition.textContent='Living Creatures Edition · v1.1';
+  status.textContent='Choose a level and playing mode.';
+  document.title='Dino & Dragon Bubble Blast v1.1';
+  canvas.style.position='fixed';canvas.style.inset='0';canvas.style.zIndex='-1';
+  canvas.style.opacity='0';
+  renderer.toneMapping=THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure=1.1;
+  for(const l of scene.children)if(l.isHemisphereLight)l.intensity=1.6;
+  light.intensity=2.0;
+  light.color.setHex(0xfff0dc);
+  light.position.set(-3,7,2);
+  light.shadow.camera.left=-12;light.shadow.camera.right=12;light.shadow.camera.top=12;light.shadow.camera.bottom=-12;
+  light.shadow.camera.near=.2;light.shadow.camera.far=30;light.shadow.normalBias=.024;light.shadow.bias=-.0003;
+  light.target.position.set(0,0,-5);scene.add(light.target);
+  function configure(isQuest){
+    levelIndex=Math.min(LEVELS.length-1,Math.max(0,Number(levelSelect.value)||0));
+    activeLevel=LEVELS[levelIndex];
+    creatureCounter=0; // Every fresh level starts with a predictable dragon/dino mix.
+    drawLevel();
+    encouragementEnabled=encourageInput.checked;
+    messageIndex=0;messageDeadline=0;nextEncouragement=performance.now()+8500;maxMilestone=0;
+    messageHUD.visible=false;
+    let p=quality.value;
+    if(p==='auto')p=isQuest?'performance':'high';
+    if(isQuest&&p==='ultra')p='high';
+    renderer.shadowMap.enabled=!isQuest&&p!=='performance';
+    renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+    light.castShadow=renderer.shadowMap.enabled;
+    const res=p==='ultra'?2048:1024;
+    if(light.shadow.map&&light.shadow.mapSize.x!==res){light.shadow.map.dispose();light.shadow.map=null;}
+    light.shadow.mapSize.set(res,res);
+    const dpr=window.devicePixelRatio||1;
+    renderer.setPixelRatio(isQuest?1:p==='performance'?Math.min(dpr,1):p==='high'?Math.min(Math.max(dpr,1.15),1.5):Math.min(Math.max(dpr,1.5),2));
+    renderer.setSize(innerWidth,innerHeight);
+    if(isQuest&&!renderer.xr.isPresenting)renderer.xr.setFramebufferScaleFactor(p==='performance'?.85:1);
+    canvas.style.opacity='1';
+  }
+  const originalQuest=quest.onclick,originalLaptop=laptop.onclick;
+  quest.onclick=async function(){
+    if(!navigator.xr){await originalQuest.call(this);return;}
+    try { configure(true);await originalQuest.call(this);
+      if(!renderer.xr.isPresenting)canvas.style.opacity='0';
+      else{const session=renderer.xr.getSession();session?.addEventListener('end',()=>{canvas.style.opacity='0';menu.style.display='';});}
+    }catch(e){status.textContent='Quest error: '+e.message;canvas.style.opacity='0';}
+  };
+  laptop.onclick=async function(){
+    try{configure(false);await originalLaptop.call(this);
+      if(playing){menu.style.display='none';}else{canvas.style.opacity='0';canvas.style.zIndex='-1';}
+    }catch(e){status.textContent='Laptop error: '+e.message;canvas.style.opacity='0';canvas.style.zIndex='-1';}
+  };
+  // Fresnel rim with iridescent highlights; original bubble velocity and hit logic retained.
+  const bubbleVert=`varying vec3 n;varying vec3 v;void main(){vec4 p=modelViewMatrix*vec4(position,1.0);n=normalize(normalMatrix*normal);v=normalize(-p.xyz);gl_Position=projectionMatrix*p;}`;
+  const bubbleFrag=`varying vec3 n;varying vec3 v;void main(){vec3 N=normalize(n),V=normalize(v);
+    float f=pow(1.0-abs(dot(N,V)),2.1);
+    vec3 color=.52+.43*cos(vec3(0.0,2.1,4.2)+f*7.0+N.x*3.0+N.y*2.0);
+    float h=pow(max(dot(N,normalize(vec3(-.5,.7,.6))),0.0),27.0);
+    color=mix(color,vec3(.88,.98,1.0),h*.8);gl_FragColor=vec4(color,.16+f*.66+h*.18);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }`;
+  const prevFire=fireBubble;
+  fireBubble=function(controller){
+    const before=bubbles.length;prevFire(controller);
+    for(let i=before;i<bubbles.length;i++){
+      const b=bubbles[i];b.material.dispose();
+      b.material=new THREE.ShaderMaterial({vertexShader:bubbleVert,fragmentShader:bubbleFrag,transparent:true,depthWrite:false});
+    }
+  };
+  // A burst of rainbow droplets when a creature has been tagged.
+  const droplets=[];
+  const dropletGeo=new THREE.SphereGeometry(.032,8,6);
+  const dropletMats=[0x72dfff,0xfeb9ff,0xffe093,0xc2a6ff].map(color=>new THREE.MeshBasicMaterial({color,transparent:true,depthWrite:false}));
+  const removeBeforeVisuals=removeObject;
+  removeObject=function(o){
+    if(playing&&characters.includes(o)&&droplets.length<100){
+      const origin=o.position.clone();origin.y+=.20;
+      for(let i=0;i<12;i++){
+        const mesh=new THREE.Mesh(dropletGeo,dropletMats[i%4]);mesh.position.copy(origin);scene.add(mesh);
+        droplets.push({mesh,vel:new THREE.Vector3((Math.random()-.5)*1.9,.45+Math.random()*.7,(Math.random()-.5)*1.4),life:.5+Math.random()*.25});
+      }
+    }
+    removeBeforeVisuals(o);
+  };
+  let last=performance.now();
+  const renderBeforePolish=renderer.render.bind(renderer);
+  renderer.render=function(s,c){
+    const now=performance.now();const dt=Math.min(.05,(now-last)/1000);last=now;
+    levelHud.visible=playing;
+    if(playing&&encouragementEnabled){
+      const milestone=Math.floor(score/1000);
+      const reached=milestone>maxMilestone;
+      if(reached)maxMilestone=milestone;
+      if(now>=messageDeadline&&(reached||now>=nextEncouragement))showEncouragement(now);
+      messageHUD.visible=now<messageDeadline;
+    }else messageHUD.visible=false;
+    for(let i=droplets.length-1;i>=0;i--){
+      const d=droplets[i];d.life-=dt;
+      if(!playing||d.life<=0){scene.remove(d.mesh);droplets.splice(i,1);continue;}
+      d.vel.y-=1.8*dt;d.mesh.position.addScaledVector(d.vel,dt);d.mesh.scale.setScalar(Math.min(1,d.life*3));
+    }
+    renderBeforePolish(s,c);
+  };
+}
+
+</script>
+</body>
+</html>
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kitty & Dino Bubble Blast</title>
 <style>
 :root { color-scheme:dark; font-family: system-ui,Segoe UI,sans-serif; }
